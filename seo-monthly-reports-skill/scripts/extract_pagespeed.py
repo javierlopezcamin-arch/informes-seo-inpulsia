@@ -36,7 +36,7 @@ def extract_pagespeed(url: str) -> dict:
     for attempt in range(3):
         try:
             req = urllib.request.Request(req_url)
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = json.loads(resp.read())
             break
         except urllib.error.HTTPError as e:
@@ -50,6 +50,9 @@ def extract_pagespeed(url: str) -> dict:
                 print(f"  💡 Consejo: añade GOOGLE_PAGESPEED_API_KEY en .env para mayor cuota (gratis en console.cloud.google.com)")
             return {}
         except Exception as e:
+            if "timed out" in str(e).lower() and attempt < 1:   # webs lentas: Google tarda en analizarlas
+                print(f"  ⏳ PageSpeed: Google tarda en responder, reintentando...")
+                continue
             print(f"  ⚠️  PageSpeed: error — {e}")
             return {}
 

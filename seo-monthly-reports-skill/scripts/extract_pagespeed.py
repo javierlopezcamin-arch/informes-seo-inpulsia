@@ -15,6 +15,8 @@ API = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
 
 
 def extract_pagespeed(url: str) -> dict:
+    if url.startswith("sc-domain:"):   # propiedad de dominio de Search Console: PageSpeed necesita una URL
+        url = "https://" + url[len("sc-domain:"):].strip("/")
     cache_key = f"pagespeed_{url.replace('/', '_').replace(':', '')}_{datetime.now().strftime('%Y_%m')}"
     cached = cache_read(cache_key)
     if cached:

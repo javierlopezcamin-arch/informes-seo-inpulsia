@@ -14,7 +14,7 @@ from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
 from pptx.dml.color import RGBColor
 from pptx.chart.data import CategoryChartData
-from utils import MESES, get_output_dir, fmt_int, fmt_dec, fmt_pct, fmt_num, fmt_text_num, display_name
+from utils import MESES, get_output_dir, fmt_int, fmt_dec, fmt_pct, fmt_num, fmt_text_num, display_name, NBSP
 
 try:
     import charts as gcharts
@@ -989,7 +989,7 @@ def add_highlights_slide(prs, highlights: dict):
 
 
 def add_image_chart_slide(prs, title: str, img_path: str, narrative: str = "",
-                          section: str = "", section_num: str = ""):
+                          section: str = "", section_num: str = "", note: str = None):
     """Slide con gráfico matplotlib (PNG) a página completa"""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     slide.background.fill.solid()
@@ -1008,11 +1008,55 @@ def add_image_chart_slide(prs, title: str, img_path: str, narrative: str = "",
             ratio = im.width / im.height
     except Exception:
         ratio = 2.6
-    max_w, max_h = 9.1, 5.5 - y_img
+    max_w, max_h = 9.1, (4.85 if note else 5.5) - y_img
     w = min(max_w, max_h * ratio)
     h = w / ratio
     x = (10 - w) / 2
     slide.shapes.add_picture(img_path, Inches(x), Inches(y_img), width=Inches(w), height=Inches(h))
+    if note:
+        _add_insight_box(slide, note, y=4.98)
+
+
+def _blank_page(prs, title, section, section_num):
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = OFFWH
+    _add_top_bar(slide, right_text=section)
+    if section_num:
+        _section_watermark(slide, section_num)
+    _slide_title(slide, title)
+    return slide
+
+
+def add_image_table_slide(prs, title, img_path, headers, rows, narrative, section, section_num, col_widths):
+    """Gráfica a la izquierda y su tabla a la derecha: el mismo tema en una sola diapositiva."""
+    slide = _blank_page(prs, title, section, section_num)
+    top, bottom = _narrative(slide, narrative, y=1.34), 5.4
+    img_w, table_w = 3.7, 5.2
+    from PIL import Image as _PILImage
+    with _PILImage.open(img_path) as im:
+        ratio = im.width / im.height
+    w = min(img_w, (bottom - top) * ratio)
+    slide.shapes.add_picture(img_path, Inches(0.45 + (img_w - w) / 2), Inches(top),
+                             width=Inches(w), height=Inches(w / ratio))
+    row_h = min(0.36, (bottom - top) / (len(rows) + 1))
+    _draw_table(slide, headers, rows, top, row_h, col_widths, 11 if row_h >= 0.3 else 10,
+                x=9.55 - table_w, width=table_w)
+
+
+def add_two_tables_slide(prs, title, narrative, tables, section, section_num):
+    """Dos tablas cortas, una bajo otra. tables: [(rótulo, cabeceras, filas, anchos), …]"""
+    slide = _blank_page(prs, title, section, section_num)
+    y = _narrative(slide, narrative, y=1.34)
+    n = sum(len(t[2]) + 1 for t in tables)
+    row_h = min(ROW_H, (5.4 - y - 0.42 * len(tables)) / n)
+    for label, headers, rows, widths in tables:
+        tb = slide.shapes.add_textbox(Inches(0.36), Inches(y - 0.03), Inches(9.1), Inches(0.3))
+        p = tb.text_frame.paragraphs[0]
+        p.text = label.upper()
+        p.font.size = Pt(10); p.font.bold = True; p.font.color.rgb = MUTED
+        _draw_table(slide, headers, rows, y + 0.29, row_h, widths, _table_font(row_h))
+        y += 0.42 + row_h * (len(rows) + 1)
 
 
 def add_double_image_slide(prs, title: str, img_left: str, label_left: str,
@@ -1054,6 +1098,56 @@ def _ai_slide_data(analysis):
                  "Significa que estos asistentes enlazan la web en sus respuestas: un canal nuevo que conviene seguir.")
     rows = [[a['assistant'], fmt_int(a['sessions'])] for a in ai['sources'][:6]]
     return rows, narrative
+
+
+def _ai_note(analysis):
+    """Con 1-2 asistentes una tabla deja la diapositiva casi vacía: va como nota en la de canales."""
+    data = _ai_slide_data(analysis)
+    if not data or len(data[0]) > 2:
+        return None
+    ai = analysis['seo_insights']['ai']
+    n, prev = ai['sessions'], ai.get('prev_sessions')
+    names = " y ".join(r[0] for r in data[0])
+    trend = f", frente a {fmt_int(prev)} el mes anterior" if prev and n > prev else ""
+    return (f"{fmt_int(n)} visita{'s' if n != 1 else ''} desde asistentes de IA ({names}){trend}. "
+            "Enlazan la web en sus respuestas: un canal nuevo que conviene seguir.")
+
+
+def _mom_text(mom, prev_name):
+    """Comparativa con el mes anterior en una frase, para acompañar a la tendencia de 6 meses."""
+    parts = []
+    for m in mom.get('metrics', []):
+        if m.get('previous'):
+            ch = (m['current'] - m['previous']) / m['previous'] * 100
+            parts.append(f"{m['label'].lower()} {fmt_pct(ch, 0, sign=True)} "
+                         f"({fmt_int(m['current'])} frente a {fmt_int(m['previous'])})")
+    return f"Frente a {prev_name}: " + " · ".join(parts) + "." if parts else ""
+
+
+def _compact_dominance(analysis):
+    """(cabeceras, filas, anchos) para la tabla que va junto a la gráfica."""
+    rows = [[r[0], r[1], r[3], r[4]] for r in _dominance_rows(analysis)]
+    return ["Keyword", "Pos.", "Mejora", "Clics"], rows, [2.65, 0.6, 1.05, 0.6]
+
+
+def _compact_targets(analysis):
+    rows = [["—" if c == "aún sin posición" else c for c in r] for r in _targets_rows(analysis)]
+    return ["Keyword", "Ahora", "Mejor", "Evolución", "Clics"], rows, [2.05, 0.68, 0.68, 1.0, 0.55]
+
+
+def _ads_tables_fit(ads):
+    """Campañas y conversiones por tipo caben juntas en una diapositiva."""
+    return len(ads.get('campaigns') or []) <= 4 and len((ads.get('conversions_by_action') or [])) <= 4
+
+
+def _recs_layout(recommendations, anomalies, width, size=11.5):
+    """Alturas de logros y recomendaciones para una sola diapositiva, o None si no caben (3,5")."""
+    if not anomalies or not recommendations:
+        return None
+    line = size * 1.2 / 72
+    tops = [_text_lines(a, size, width) * line + 0.1 for a in anomalies[:5]]
+    recs = [max(0.4, _text_lines(r, size, width - 0.35) * line + 0.12) for r in recommendations[:4]]
+    return (tops, recs) if sum(tops) + sum(recs) + 0.78 <= 3.5 else None
 
 
 def _dominance_rows(analysis):
@@ -1137,39 +1231,37 @@ def add_table_slide(prs, title: str, headers: list, rows: list, narrative: str =
 
 def _table_page(prs, title, headers, rows, narrative, y_table, row_h, section, section_num, col_widths,
                 font=TABLE_FONT):
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    slide.background.fill.solid()
-    slide.background.fill.fore_color.rgb = OFFWH
-
-    _add_top_bar(slide, right_text=section)
-    if section_num:
-        _section_watermark(slide, section_num)
-    _slide_title(slide, title)
-
+    slide = _blank_page(prs, title, section, section_num)
     if narrative:
         _narrative(slide, narrative, y=1.34)
+    _draw_table(slide, headers, rows, y_table, row_h, col_widths, font)
+    return slide
 
+
+def _draw_table(slide, headers, rows, y_table, row_h, col_widths, font, x=0.45, width=9.1):
     n_rows = len(rows) + 1
     n_cols = len(headers)
-    gframe = slide.shapes.add_table(n_rows, n_cols, Inches(0.45), Inches(y_table),
-                                    Inches(9.1), Inches(row_h * n_rows))
+    gframe = slide.shapes.add_table(n_rows, n_cols, Inches(x), Inches(y_table),
+                                    Inches(width), Inches(row_h * n_rows))
     table = gframe.table
 
     widths = col_widths or [1] * n_cols
     for i, cw in enumerate(widths):
-        table.columns[i].width = Inches(9.1 * cw / sum(widths))
-    first_col_w = 9.1 * widths[0] / sum(widths) - 0.2
+        table.columns[i].width = Inches(width * cw / sum(widths))
+    first_col_w = width * widths[0] / sum(widths) - 0.2
+    side = Inches(0.1 if width == 9.1 else 0.06)   # tabla estrecha: menos margen lateral
 
     # Cabecera
     for j, h in enumerate(headers):
         cell = table.cell(0, j)
         cell.fill.solid()
         cell.fill.fore_color.rgb = NAVY
+        cell.margin_left = cell.margin_right = side
         cell.margin_top = cell.margin_bottom = Inches(0.03)
         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
         p = cell.text_frame.paragraphs[0]
         p.text = h.upper()
-        p.font.size = Pt(TABLE_HEAD_FONT)
+        p.font.size = Pt(min(TABLE_HEAD_FONT, font - 1))
         p.font.bold = True
         p.font.color.rgb = LIME
         if j > 0:
@@ -1181,15 +1273,15 @@ def _table_page(prs, title, headers, rows, narrative, y_table, row_h, section, s
             cell = table.cell(i, j)
             cell.fill.solid()
             cell.fill.fore_color.rgb = WHITE if i % 2 else RGBColor(0xEE, 0xF0, 0xF6)
+            cell.margin_left = cell.margin_right = side
             cell.margin_top = cell.margin_bottom = Inches(0.02)
             cell.vertical_anchor = MSO_ANCHOR.MIDDLE
             p = cell.text_frame.paragraphs[0]
-            p.text = _clip(val, first_col_w, font) if j == 0 else str(val)
+            p.text = _clip(val, first_col_w, font) if j == 0 else str(val) or NBSP   # vacía, la fila crecería
             p.font.size = Pt(font)
             p.font.color.rgb = DARK
             if j > 0:
                 p.alignment = PP_ALIGN.RIGHT
-    return slide
 
 
 def add_pagespeed_slide(prs, ps_data: dict, section: str = "", section_num: str = ""):
@@ -1454,36 +1546,149 @@ def add_opportunities_slide(prs, opps_data: dict, section: str = "", section_num
 
 # ── Orquestador ──────────────────────────────────────────────
 
-def convert_to_pdf(pptx_path: str) -> str | None:
-    """Convierte PPTX a PDF usando LibreOffice headless. Devuelve ruta del PDF o None."""
-    import subprocess, shutil
-    soffice = shutil.which("soffice")
-    if not soffice:
-        print("  ℹ️  PDF: sin LibreOffice, solo se genera el PPTX")
-        return None
-    out_dir = os.path.dirname(pptx_path)
-    old_pdf = pptx_path.rsplit(".", 1)[0] + ".pdf"
-    try:
-        if os.path.exists(old_pdf):   # si la conversión falla, que no pase por bueno el PDF anterior
-            os.remove(old_pdf)
-        # El primer arranque de LibreOffice en frío puede superar el minuto
-        r = subprocess.run([soffice, "--headless", "--convert-to", "pdf", pptx_path, "--outdir", out_dir],
-                           capture_output=True, text=True, timeout=150)
-        pdf_path = pptx_path.rsplit(".", 1)[0] + ".pdf"
-        if os.path.exists(pdf_path):
-            print(f"  ✅ PDF generado: {pdf_path}")
-            return pdf_path
+_KEYNOTE = "/Applications/Keynote.app"
+# El archivo se abre con «open» (como desde Finder): pedírselo a Keynote por AppleScript falla recién arrancado
+_KEYNOTE_PDF = """on run {nombre, destino}
+    tell application "Keynote"
+        set ds to {}
+        repeat 80 times
+            try
+                set ds to every document whose name starts with nombre
+            end try
+            if (count of ds) > 0 then exit repeat
+            delay 0.5
+        end repeat
+        if (count of ds) is 0 then error "Keynote no ha abierto el informe"
+        set d to item 1 of ds
+        try
+            export d to POSIX file destino as PDF
+        on error m number n
+            close d saving no
+            error m number n
+        end try
+        close d saving no
+    end tell
+end run"""
+
+
+def _pdf_with_keynote(pptx_path: str, pdf_path: str):
+    """Exporta con Keynote una copia temporal con nombre único: no toca los documentos que haya abiertos y,
+    si lo ha abierto él, lo cierra. De uno en uno: los informes en paralelo comparten la misma aplicación."""
+    import fcntl
+    import shutil
+    import subprocess
+    import tempfile
+    import uuid
+    os.makedirs(_CACHE_DIR, exist_ok=True)
+    with open(os.path.join(_CACHE_DIR, "keynote.lock"), "a") as lock, tempfile.TemporaryDirectory(prefix="seopdf_") as tmp:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        name = f"{os.path.splitext(os.path.basename(pptx_path))[0]}_{uuid.uuid4().hex[:6]}"
+        src, out = os.path.join(tmp, name + ".pptx"), os.path.join(tmp, name + ".pdf")
+        shutil.copyfile(pptx_path, src)
+        was_open = subprocess.run(["pgrep", "-x", "Keynote"], capture_output=True).returncode == 0
+        try:
+            subprocess.run(["open", "-g", "-a", _KEYNOTE, src], check=True, capture_output=True, timeout=30)
+            r = subprocess.run(["osascript", "-e", _KEYNOTE_PDF, name, out], capture_output=True, text=True, timeout=75)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Keynote no responde; ábrelo y cierra el aviso que tenga en pantalla")
+        finally:
+            if not was_open:
+                try:
+                    subprocess.run(["osascript", "-e", 'tell application "Keynote" to if (count of documents) is 0 then quit'],
+                                   capture_output=True, timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+        if r.returncode or not os.path.exists(out) or not os.path.getsize(out):
+            err = (r.stderr or "").strip()
+            if "-1743" in err:
+                raise RuntimeError("macOS no deja usar Keynote: actívalo en Ajustes → Privacidad y seguridad → Automatización")
+            raise RuntimeError(err.split("error:")[-1].strip()[:140] or "Keynote no ha creado el archivo")
+        shutil.move(out, pdf_path)
+
+
+def _pdf_with_libreoffice(soffice: str, pptx_path: str, pdf_path: str):
+    import subprocess
+    # El primer arranque de LibreOffice en frío puede superar el minuto
+    r = subprocess.run([soffice, "--headless", "--convert-to", "pdf", pptx_path, "--outdir", os.path.dirname(pdf_path)],
+                       capture_output=True, text=True, timeout=150)
+    if not os.path.exists(pdf_path):
         err = (r.stderr or r.stdout or "").strip().splitlines()
-        print(f"  ⚠️  PDF: LibreOffice no generó el archivo{(' — ' + err[-1]) if err else ''}")
+        raise RuntimeError(err[-1] if err else "LibreOffice no ha creado el archivo")
+
+
+def convert_to_pdf(pptx_path: str) -> str | None:
+    """Crea el PDF junto al PPTX con Keynote (macOS) o, si no está, con LibreOffice.
+    Devuelve su ruta o None; un fallo aquí nunca estropea el informe."""
+    import shutil
+    import subprocess
+    soffice = shutil.which("soffice")
+    keynote = os.path.isdir(_KEYNOTE)
+    if not (keynote or soffice):
+        print("  ℹ️  PDF: sin Keynote ni LibreOffice, solo se genera el PPTX")
+        return None
+    pdf_path = pptx_path.rsplit(".", 1)[0] + ".pdf"
+    try:
+        if os.path.exists(pdf_path):   # si la conversión falla, que no pase por bueno el PDF anterior
+            os.remove(pdf_path)
+        if keynote:
+            _pdf_with_keynote(pptx_path, pdf_path)
+        else:
+            _pdf_with_libreoffice(soffice, pptx_path, pdf_path)
+        print(f"  ✅ PDF generado: {pdf_path}")
+        return pdf_path
     except subprocess.TimeoutExpired:
-        print("  ⚠️  PDF: LibreOffice tardó demasiado (se omite el PDF)")
+        print("  ⚠️  PDF: ha tardado demasiado; el informe sale solo en PPTX")
     except Exception as e:
-        print(f"  ⚠️  PDF: error — {e}")
+        print(f"  ⚠️  PDF: {e}; el informe sale solo en PPTX")
     return None
 
 
+def _add_recs_slide_joint(prs, recommendations, anomalies, section, section_num, tops, recs):
+    """Logros y recomendaciones en una diapositiva."""
+    slide = _blank_page(prs, "Análisis y Recomendaciones", section, section_num)
+
+    def label(text, y):
+        tb = slide.shapes.add_textbox(Inches(0.36), Inches(y), Inches(9.1), Inches(0.3))
+        p = tb.text_frame.paragraphs[0]
+        p.text = text
+        p.font.size = Pt(10); p.font.bold = True; p.font.color.rgb = MUTED
+
+    def line(text, x, y, w, h):
+        tb = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
+        tf = tb.text_frame
+        tf.word_wrap = True
+        tf.margin_top = tf.margin_bottom = Inches(0.02)
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.paragraphs[0].text = text
+        tf.paragraphs[0].font.size = Pt(12); tf.paragraphs[0].font.color.rgb = DARK
+
+    y = 1.5
+    label("LO QUE MÁS HA MEJORADO", y)
+    y += 0.34
+    for a, h in zip(anomalies, tops):
+        dot = slide.shapes.add_shape(1, Inches(0.45), Inches(y + 0.02), Inches(0.05), Inches(h - 0.08))
+        dot.fill.solid(); dot.fill.fore_color.rgb = RGBColor(0xFB, 0xBC, 0x04); dot.line.fill.background()
+        line(a, 0.6, y, 8.9, h - 0.04)
+        y += h
+    y += 0.14
+    label("RECOMENDACIONES", y)
+    y += 0.34
+    for i, (rec, h) in enumerate(zip(recommendations, recs), 1):
+        num = slide.shapes.add_shape(1, Inches(0.45), Inches(y), Inches(0.32), Inches(0.32))
+        num.fill.solid(); num.fill.fore_color.rgb = NAVY; num.line.fill.background()
+        pn = num.text_frame.paragraphs[0]
+        pn.alignment = PP_ALIGN.CENTER
+        rn = pn.add_run(); rn.text = str(i); rn.font.size = Pt(11); rn.font.bold = True; rn.font.color.rgb = LIME
+        line(rec, 0.9, y, 8.6, h - 0.08)
+        y += h
+
+
 def add_recommendations_slide(prs, recommendations, anomalies, section, section_num):
-    if anomalies:
+    layout = _recs_layout(recommendations, anomalies, 8.7, 12)
+    if layout:
+        _add_recs_slide_joint(prs, recommendations, anomalies, section, section_num, *layout)
+        return
+    if anomalies:   # textos largos: 2 diapositivas
         _add_recs_slide_anomalies(prs, anomalies, section, section_num)
     if recommendations:
         _add_recs_slide_recs(prs, recommendations, section, section_num)
@@ -1671,19 +1876,18 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
         s_label = f"{int(s_num)}. Tráfico Web"
 
         mom_metrics = mom.get('metrics', [])
-        if gcharts and mom_metrics:
-            pm = month - 1 if month > 1 else 12
-            img = gcharts.mom_change_bars(mom_metrics, MESES.get(pm, "el mes anterior"))
+        prev_name = MESES.get(month - 1 if month > 1 else 12, "el mes anterior")
+        img_trend = gcharts.trend_line_6m(historical) if gcharts and len(historical) >= 3 else None
+        if gcharts and mom_metrics and not img_trend:   # con tendencia, la comparativa va en su entradilla
+            img = gcharts.mom_change_bars(mom_metrics, prev_name)
             if img:
                 add_image_chart_slide(prs, "Comparativa Mes a Mes", img,
                                       mom.get('narrative', ''), s_label, s_num)
 
-        if gcharts and len(historical) >= 3:
-            img_trend = gcharts.trend_line_6m(historical)
-            if img_trend:
-                add_image_chart_slide(prs, "Tendencia — Últimos 6 Meses", img_trend,
-                                      "Evolución de usuarios e impresiones en los últimos meses.",
-                                      s_label, s_num)
+        if img_trend:
+            add_image_chart_slide(prs, "Tendencia — Últimos 6 Meses", img_trend,
+                                  _mom_text(mom, prev_name) or "Evolución de usuarios e impresiones en los últimos meses.",
+                                  s_label, s_num)
 
         add_kpi_slide(prs, "Tráfico Web", traffic['narrative'], [
             {"label": "Usuarios",       "value": fmt_int(traffic['users']),            "delta": traffic.get('d_users', '')},
@@ -1715,11 +1919,13 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
         s_label = f"{int(s_num)}. Canales y Audiencia"
 
         ch_list = channels_d.get('channels', [])
+        ai_note = None
         if ch_list:
             img = gcharts.channels_donut(ch_list) if gcharts else None
             if img:
+                ai_note = _ai_note(analysis)
                 add_image_chart_slide(prs, "Canales de Adquisición", img,
-                                      channels_d.get('narrative', ''), s_label, s_num)
+                                      channels_d.get('narrative', ''), s_label, s_num, note=ai_note)
             else:
                 add_channels_slide(prs, "Canales de Adquisición de Tráfico",
                                    ch_list, channels_d['narrative'], s_label, s_num)
@@ -1740,7 +1946,7 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
                               dev_dict, devices_d['narrative'], s_label, s_num)
 
         _ai = _ai_slide_data(analysis)
-        if _ai:
+        if _ai and not ai_note:
             add_table_slide(prs, "Visitas desde Asistentes de IA", ["Asistente", "Visitas"], _ai[0], _ai[1],
                             s_label, s_num, col_widths=[6.5, 2.2])
 
@@ -1789,21 +1995,28 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
 
         dom = analysis.get('dominance') or {}
         if dom:
-            img = gcharts.dominance_bars(dom['series']) if gcharts and dom.get('growing') else None
-            if img:
+            img = (gcharts.dominance_bars(dom['series'], compact=bool(dom.get('top')))
+                   if gcharts and dom.get('growing') else None)
+            if img and dom.get('top'):
+                heads, rows, widths = _compact_dominance(analysis)
+                add_image_table_slide(prs, "En la Primera Página de Google", img, heads, rows, dom['narrative'],
+                                      s_label, s_num, widths)
+            elif img:
                 add_image_chart_slide(prs, "Búsquedas que Dominamos", img, dom['narrative'], s_label, s_num)
-            if dom.get('top'):
+            elif dom.get('top'):
                 add_table_slide(prs, "En la Primera Página de Google", ["Keyword", "Posición", "Antes", "Mejora", "Clics"],
                                 _dominance_rows(analysis), dom['narrative'], s_label, s_num,
                                 col_widths=[4.0, 1.1, 1.1, 1.4, 1.1])
         tg = analysis.get('targets') or {}
         if tg:
-            img = gcharts.target_positions_line(tg['labels'], tg['series']) if gcharts else None
+            img = gcharts.target_positions_line(tg['labels'], tg['series'], compact=True) if gcharts else None
             if img:
-                add_image_chart_slide(prs, "Evolución de las Keywords Objetivo", img, tg['narrative'], s_label, s_num)
-            add_table_slide(prs, "Keywords Objetivo", ["Keyword", "Ahora", "Mejor posición", "Evolución", "Clics"],
-                            _targets_rows(analysis), tg['narrative'], s_label, s_num,
-                            col_widths=[3.7, 1.5, 1.4, 1.3, 0.9])
+                heads, rows, widths = _compact_targets(analysis)
+                add_image_table_slide(prs, "Keywords Objetivo", img, heads, rows, tg['narrative'], s_label, s_num, widths)
+            else:
+                add_table_slide(prs, "Keywords Objetivo", ["Keyword", "Ahora", "Mejor posición", "Evolución", "Clics"],
+                                _targets_rows(analysis), tg['narrative'], s_label, s_num,
+                                col_widths=[3.7, 1.5, 1.4, 1.3, 0.9])
 
         add_keyword_movements_slide(prs, kw_moves, s_label, s_num)
         add_opportunities_slide(prs, opps, s_label, s_num)
@@ -1840,6 +2053,12 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
         ], s_label, s_num)
         if include_notes and ads.get('insight'):
             _add_insight_box(prs.slides[-1], ads['insight'])
+        # Con una sola acción la tabla no aporta nada que no diga ya la diapositiva de Ads
+        by_action = (ads.get('conversions_by_action') or []) if show_conv else []
+        by_action = by_action[:8] if len(by_action) >= 2 else []
+        act_cols, act_w = ["Acción de conversión", "Conversiones"], [6.5, 2.2]
+        act_rows = [[a['name'], fmt_int(a['conversions'])] for a in by_action]
+        joint = bool(ads.get('campaigns') and by_action and _ads_tables_fit(ads))
         if ads.get('campaigns'):
             _name = lambda c: (c['name'][:42] + '…') if len(c['name']) > 42 else c['name']
             if show_conv:
@@ -1850,15 +2069,17 @@ def generate_pptx(analysis: dict, client_name: str, sections: set = None, includ
                 cols = ["Campaña", "Inversión", "Impresiones", "Clics", "CPC"]
                 rows = [[_name(c), f"{fmt_dec(c['cost'], 2)} {cur}", fmt_int(c['impressions']), fmt_int(c['clicks']),
                          f"{fmt_dec(c['cpc'], 2)} {cur}"] for c in ads['campaigns'][:8]]
-            add_table_slide(prs, "Campañas Principales", cols, rows,
-                            "Campañas con mayor inversión durante el mes.",
-                            s_label, s_num, col_widths=[3.7, 1.5, 1.1, 1.1, 1.3])
-        # Con una sola acción la tabla no aporta nada que no diga ya la diapositiva de Ads
-        if show_conv and len(ads.get('conversions_by_action') or []) >= 2:
-            add_table_slide(prs, "Conversiones por Tipo", ["Acción de conversión", "Conversiones"],
-                            [[a['name'], fmt_int(a['conversions'])] for a in ads['conversions_by_action'][:8]],
-                            f"Coste por conversión del mes: {ads['cpa_label']}.",
-                            s_label, s_num, col_widths=[6.5, 2.2])
+            camp_w = [3.7, 1.5, 1.1, 1.1, 1.3]
+            if joint:
+                add_two_tables_slide(prs, "Campañas y Conversiones", f"Coste por conversión del mes: {ads['cpa_label']}.",
+                                     [("Campañas con mayor inversión", cols, rows, camp_w),
+                                      ("Conversiones por tipo", act_cols, act_rows, act_w)], s_label, s_num)
+            else:
+                add_table_slide(prs, "Campañas Principales", cols, rows,
+                                "Campañas con mayor inversión durante el mes.", s_label, s_num, col_widths=camp_w)
+        if act_rows and not joint:
+            add_table_slide(prs, "Conversiones por Tipo", act_cols, act_rows,
+                            f"Coste por conversión del mes: {ads['cpa_label']}.", s_label, s_num, col_widths=act_w)
 
     # CAPTURAS DE PANELES
     add_panel_screenshot_slides(prs, client_name)

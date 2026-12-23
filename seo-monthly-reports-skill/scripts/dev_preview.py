@@ -88,6 +88,7 @@ def analysis_from(data: dict) -> dict:
     """Repite el análisis de una fixture con el código actual (la IA devuelve lo guardado)."""
     from analyze import SEOAnalyzer
     i = data["inputs"]
+    i["insights"] = {"marca": {"client": data["client"]}, **(i.get("insights") or {})}
     an = SEOAnalyzer(i["ga4_data"], i["sc_data"], i.get("ga4_prev"), i.get("sc_prev"),
                      i.get("ads_data"), i.get("ads_prev"), i.get("insights"))
     an.generate_ai_bundle = lambda level="analitico": data.get("bundle") or {}

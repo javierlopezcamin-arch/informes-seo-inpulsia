@@ -269,7 +269,15 @@ def trend_line_6m(historical: list) -> str | None:
     return _save(fig)
 
 
-def dominance_bars(series: list) -> str | None:
+COMPACT = (4.5, 4.1)   # gráfica que comparte diapositiva con una tabla
+
+
+def _short_months(labels: list) -> list:
+    """«dic 2026» → «dic»: en la versión compacta no cabe el año."""
+    return [str(l).split()[0] for l in labels]
+
+
+def dominance_bars(series: list, compact: bool = False) -> str | None:
     """Búsquedas en el top 3 (lima) y en el top 10 (azul) mes a mes."""
     while series and not series[0].get('top10'):
         series = series[1:]
@@ -277,7 +285,9 @@ def dominance_bars(series: list) -> str | None:
         return None
     labels = [s['label'] for s in series]
     x = range(len(labels))
-    fig, ax = plt.subplots(figsize=(10.2, 4.0))
+    if compact:
+        labels = _short_months(labels)
+    fig, ax = plt.subplots(figsize=COMPACT if compact else (10.2, 4.0))
     _base_ax(ax)
     w = 0.38
     b10 = ax.bar([i + w / 2 for i in x], [s['top10'] for s in series], w, color=G_BLUE, label="Top 10")
@@ -293,21 +303,28 @@ def dominance_bars(series: list) -> str | None:
     return _save(fig)
 
 
-def target_positions_line(labels: list, series: list) -> str | None:
+def target_positions_line(labels: list, series: list, compact: bool = False) -> str | None:
     """Posición de cada keyword objetivo mes a mes (arriba = mejor; huecos = sin posición)."""
     if not HAS_MPL or not series:
         return None
     colors = DONUT_COLORS
-    fig, ax = plt.subplots(figsize=(10.2, 4.0))
+    x = range(len(labels))
+    fig, ax = plt.subplots(figsize=(4.5, 3.1) if compact else (10.2, 4.0))   # debajo va la leyenda
     _base_ax(ax)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: fmt_num(v) if v >= 1 else ""))
-    for i, s in enumerate(series[:8]):
+    for i, s in enumerate(series[:5 if compact else 8]):
         ys = [p if p is not None else float('nan') for p in s['positions']]
-        ax.plot(labels, ys, color=colors[i % len(colors)], linewidth=2.4, marker="o", markersize=7,
-                markeredgecolor="white", markeredgewidth=1.2, label=s['query'])
+        name = s['query'] if not compact or len(s['query']) <= 30 else s['query'][:29] + "…"
+        ax.plot(x, ys, color=colors[i % len(colors)], linewidth=2.4, marker="o", markersize=7,
+                markeredgecolor="white", markeredgewidth=1.2, label=name)
+    ax.set_xticks(list(x), _short_months(labels) if compact else labels)
     ax.invert_yaxis()
     ax.set_ylabel("Posición en Google", fontsize=13, color=G_GRAY)
     ax.tick_params(axis="x", labelsize=13)
     ax.margins(x=0.06)
-    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False, fontsize=11)
+    if compact:
+        ax.legend(loc="upper center", bbox_to_anchor=(0.45, -0.12), frameon=False, fontsize=13,
+                  labelspacing=0.3, handlelength=1.4)
+    else:
+        ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False, fontsize=11)
     return _save(fig)

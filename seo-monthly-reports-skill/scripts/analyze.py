@@ -5,10 +5,11 @@ Interpreta datos de GA4 y Search Console, genera narrativas en español
 """
 
 import hashlib
+import re
 from typing import Dict
 from datetime import datetime
-from utils import (MESES, NBSP, pct_delta, abs_delta, fmt_int, fmt_dec, fmt_pct, fix_ai_numbers,
-                   cache_read, cache_write)
+from utils import (MESES, NBSP, pct_delta, abs_delta, fmt_int, fmt_dec, fmt_num, fmt_pct, fix_ai_numbers,
+                   cache_read, cache_write, is_own_brand)
 
 from etiquetas import channel_es, country_es, device_es
 
@@ -468,7 +469,10 @@ class SEOAnalyzer:
     # ── Oportunidades página 2 (#6) ──────────────────────────
     def analyze_opportunities(self) -> Dict:
         kws = self.sc.get('top_keywords', [])
-        opps = [k for k in kws if 10 < k['position'] <= 20 and k.get('impressions', 0) >= KW_MIN_IMPRESSIONS]
+        # El nombre del propio negocio no es una oportunidad: quien lo busca ya lo conoce
+        brand = self.insights.get('marca') or {}
+        opps = [k for k in kws if 10 < k['position'] <= 20 and k.get('impressions', 0) >= KW_MIN_IMPRESSIONS
+                and not is_own_brand(k['query'], brand.get('client', ''), brand.get('site', ''))]
         opps.sort(key=lambda x: -x.get('impressions', 0))
         opps = opps[:8]
         items = [{
@@ -599,7 +603,8 @@ class SEOAnalyzer:
         moves = self.analyze_keyword_movements()
         opps = self.analyze_opportunities()
         top_kw = ", ".join(k['query'] for k in kw.get('top_keywords', [])[:6]) or "sin datos"
-        gained = ", ".join(f"{m['query']} ({fmt_dec(m['delta'], sign=True)})" for m in moves.get('gained', [])[:4]) or "—"
+        gained = ", ".join(f"{m['query']} (sube {self._positions(m['delta'])}, hasta la {fmt_dec(m['position'])})"
+                           for m in moves.get('gained', [])[:4]) or "—"
         _opp = opps.get('opportunities', []) if isinstance(opps, dict) else opps
         opp_list = ", ".join(o['query'] for o in (_opp or [])[:5]) or "—"
 
@@ -618,8 +623,10 @@ class SEOAnalyzer:
             f"{tono} No inventes datos. Español. Escribe las cifras en formato español: "
             "punto de miles y coma decimal (1.330 usuarios · CTR 1,45 % · posición 9,6).\n"
             "executive_summary: 3 frases. insights: 1 frase por sección (máx 20 palabras). "
-            "recommendations: 4 acciones concretas y priorizadas para este cliente. "
-            "anomalies: hasta 3 logros o subidas destacadas; usa [] si no hay. No menciones caídas ni keywords que bajan.\n\n"
+            "recommendations: 4 acciones concretas y priorizadas para este cliente; no propongas trabajar "
+            "búsquedas del nombre de su propia marca. "
+            "anomalies: hasta 3 logros o subidas destacadas; usa [] si no hay. No menciones caídas ni keywords que bajan. "
+            "Lo que sube una keyword son posiciones en Google: escribe «31,3 posiciones», nunca «31,3 %».\n\n"
             f"DATOS:\nMes: {self.month_name} {self.year}\n"
             f"Usuarios: {fmt_int(t['users'])} ({t.get('d_users', '—')}), Sesiones: {fmt_int(t['sessions'])} ({t.get('d_sessions', '—')}), Rebote: {fmt_pct(t['bounce_rate'])} ({t.get('d_bounce', '—')})\n"
             f"Impresiones: {fmt_int(sc['impressions'])} ({sc.get('d_impressions', '—')}), Clics: {fmt_int(sc['clicks'])} ({sc.get('d_clicks', '—')}), CTR: {fmt_pct(sc['ctr'], 2)}, Posición: {fmt_dec(sc['position'])} ({sc.get('d_position', '—')})\n"
@@ -673,8 +680,49 @@ class SEOAnalyzer:
             return v
         return fix(bundle or {})
 
+    @staticmethod
+    def _positions(delta: float) -> str:
+        return f"{fmt_dec(delta)} {'posición' if round(delta, 1) == 1 else 'posiciones'}"
+
+    def _fix_positions(self, bundle: Dict) -> Dict:
+        """La IA a veces escribe como porcentaje las posiciones que gana una keyword («crecimiento del
+        31,3 % en la keyword X»). Se corrige solo en la frase que nombra esa keyword y con esa cifra."""
+        gained = self.analyze_keyword_movements().get('gained', [])
+
+        def fix_text(text):
+            parts = re.split(r'(?<=[.!?])(\s+)', text)
+            for i, part in enumerate(parts):
+                for m in gained:
+                    if m['query'].lower() not in part.lower():
+                        continue
+                    nums = {fmt_dec(m['delta']), fmt_num(m['delta']), str(round(m['delta']))}
+                    num = "|".join(re.escape(n) for n in sorted(nums, key=len, reverse=True))
+                    part = re.sub(rf"(?P<pre>\b(?:del|de un|un|el)\s+)?\+?(?<![\d,.])(?P<n>{num})\s*(?:%|por ciento)",
+                                  lambda x: ({'del': 'de ', 'de un': 'de ', 'un': '', 'el': ''}
+                                             .get((x.group('pre') or '').strip().lower(), ''))
+                                  + f"{x.group('n')} {'posición' if x.group('n') in ('1', '1,0') else 'posiciones'}", part)
+                parts[i] = part
+            return "".join(parts)
+
+        def fix(v):
+            if isinstance(v, str):
+                return fix_text(v)
+            if isinstance(v, list):
+                return [fix(x) for x in v]
+            if isinstance(v, dict):
+                return {k: fix(x) for k, x in v.items()}
+            return v
+        return fix(bundle) if gained else bundle
+
+    def _drop_brand_recs(self, recs: list) -> list:
+        """Quita la recomendación que propone trabajar el nombre del propio negocio, si quedan otras."""
+        brand = self.insights.get('marca') or {}
+        ok = [r for r in recs if not any(is_own_brand(q, brand.get('client', ''), brand.get('site', ''))
+                                         for q in re.findall(r"['«\"“‘]([^'»\"”’]{2,60})['»\"”’]", str(r)))]
+        return ok if len(ok) >= 2 else recs
+
     def get_full_analysis(self, historical: list = None, notes_level: str = "analitico") -> Dict:
-        bundle = self._clean_bundle(self.generate_ai_bundle(notes_level))
+        bundle = self._fix_positions(self._clean_bundle(self.generate_ai_bundle(notes_level)))
         exec_summary = "\n".join(bundle.get('executive_summary', [])) if bundle.get('executive_summary') else ""
         return {
             'month': self.month,
@@ -700,7 +748,7 @@ class SEOAnalyzer:
             'rankmath': self.analyze_rankmath(),
             'insights': bundle.get('insights', {}) or {},
             'executive_summary': exec_summary,
-            'recommendations': bundle.get('recommendations', []) or [],
+            'recommendations': self._drop_brand_recs(bundle.get('recommendations', []) or []),
             'anomalies': bundle.get('anomalies', []) or [],
             'historical': historical or [],
             'ads': self.analyze_ads(),

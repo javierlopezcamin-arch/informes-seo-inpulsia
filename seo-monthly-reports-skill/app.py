@@ -11,6 +11,7 @@ import json, html
 from concurrent.futures import ThreadPoolExecutor
 from utils import GEMINI_DAILY_LIMIT, gemini_usage, _CACHE_DIR, write_env, display_name
 import access_check as ac
+import estado_informes as ei
 import propuestas_panel as pp
 
 PREFS_PATH = os.path.join(_CACHE_DIR, "ui_prefs.json")
@@ -142,20 +143,24 @@ html,body,[data-testid="stAppViewContainer"]{background:var(--bg)!important;colo
 *::selection{background:rgba(198,255,42,.25);}
 ::-webkit-scrollbar{width:9px;height:9px;}::-webkit-scrollbar-thumb{background:var(--bg3);border-radius:8px;}
 
-/* Header */
-.hdr{display:flex;align-items:center;gap:10px;padding:0 0 14px;border-bottom:1px solid var(--line);margin-bottom:16px;}
+/* Cabecera: logo, credenciales y Config en una sola fila */
+.st-key-cabecera{border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:nowrap!important;}
+.st-key-cabecera>div:first-child{flex:1 1 auto!important;min-width:0;}
+.st-key-cabecera [data-testid="stMarkdownContainer"]{margin-bottom:0!important;}
+.st-key-cabecera [data-testid="stButton"] button{min-height:32px!important;padding:3px 14px!important;white-space:nowrap;}
+.hdr{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap;}
 .hdr img{height:25px;filter:brightness(0) invert(1);}
-.hdr .badge{margin-left:auto;}
-.badge{font-family:'Syne',sans-serif;font-size:9px;font-weight:700;letter-spacing:2.5px;text-transform:uppercase;color:var(--orange);background:rgba(198,255,42,.1);border:1px solid rgba(198,255,42,.28);padding:4px 11px;border-radius:30px;}
+.hdr-st{display:flex;gap:6px;flex-wrap:wrap;}
 
 /* Title + stats */
-.toprow{display:flex;align-items:center;gap:18px;margin-bottom:18px;}
+.toprow{display:flex;align-items:center;gap:18px;margin-bottom:6px;}
 .toprow-title{font-family:'Syne',sans-serif;font-size:23px;font-weight:800;line-height:1.15;letter-spacing:-.5px;margin:0;white-space:nowrap;}
 .toprow-title span{color:var(--orange);}
 .stats{display:flex;gap:10px;flex:1;}
 .stat{flex:1;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:11px 8px;text-align:center;transition:border-color .2s,transform .2s;}
 .stat:hover{border-color:var(--line2);transform:translateY(-2px);}
 .stat-n{font-family:'Syne',sans-serif;font-size:20px;font-weight:800;color:var(--orange);display:block;line-height:1.1;}
+.stat-n small{font-size:12px;color:var(--muted);}
 .stat-l{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:1.5px;}
 
 /* Cards */
@@ -248,12 +253,12 @@ html,body,[data-testid="stAppViewContainer"]{background:var(--bg)!important;colo
 [data-testid="stExpander"] summary{color:var(--text)!important;}
 
 /* Progress */
-[data-testid="stProgress"] div[role="progressbar"]>div{background:var(--orange)!important;}
-[data-testid="stProgress"] div[role="progressbar"]{background:var(--bg3)!important;}
+[data-testid="stProgress"] [data-testid="stProgressBarTrack"]{background:var(--bg3)!important;}
+[data-testid="stProgress"] [data-testid="stProgressBarTrack"]>div{background:var(--orange)!important;}
 
-/* Formulario en 3 pasos: cada paso es una tarjeta (st.container con key) */
-.st-key-paso1,.st-key-paso2,.st-key-paso3,.st-key-posts_wp,.st-key-marketing_card{background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:20px 24px 22px;margin-bottom:4px;box-shadow:var(--shadow);}
-.st-key-paso1 .card-t,.st-key-paso2 .card-t,.st-key-paso3 .card-t,.st-key-posts_wp .card-t,.st-key-marketing_card .card-t{margin:0 0 4px;color:var(--text);}
+/* Tarjetas (st.container con key) */
+.st-key-paso1,.st-key-posts_wp,.st-key-marketing_card{background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:20px 24px 22px;margin-bottom:4px;box-shadow:var(--shadow);}
+.st-key-paso1 .card-t,.st-key-posts_wp .card-t,.st-key-marketing_card .card-t{margin:0 0 4px;color:var(--text);}
 [data-testid="stMultiSelect"] label[data-testid="stWidgetLabel"] p{color:var(--muted)!important;font-size:11px!important;font-weight:600!important;text-transform:uppercase!important;letter-spacing:1px!important;}
 .summary{font-size:13px;color:var(--muted);text-align:center;padding:10px 14px;margin:6px 0 2px;border:1px dashed var(--line2);border-radius:12px;}
 .summary b{color:var(--text);font-weight:600;}
@@ -299,6 +304,29 @@ hr{border-color:var(--line)!important;margin:26px 0!important;}
 [data-testid="stCaptionContainer"],[data-testid="stCaptionContainer"] *{color:var(--muted)!important;}
 #MainMenu,footer,header{visibility:hidden;}
 [data-testid="stToolbar"]{display:none;}
+[data-testid="stMainBlockContainer"]{padding-top:1.4rem!important;padding-bottom:2rem!important;}
+
+/* Estado del mes */
+.st-key-estlista{gap:0!important;}
+[class*="st-key-estfila_"]{border-bottom:1px solid var(--line);padding:6px 2px;}
+[class*="st-key-estfila_pendiente"] button[kind$="Active"]{background:rgba(255,255,255,.07)!important;border-color:var(--line2)!important;}
+[class*="st-key-estfila_pendiente"] button[kind$="Active"] p{color:var(--muted)!important;}
+[class*="st-key-estfila_revisado"] button[kind$="Active"]{background:rgba(120,170,255,.14)!important;border-color:#78AAFF!important;}
+[class*="st-key-estfila_revisado"] button[kind$="Active"] p{color:#9DC1FF!important;}
+[class*="st-key-estfila_enviado"] button[kind$="Active"]{background:rgba(0,229,160,.12)!important;border-color:var(--green)!important;}
+[class*="st-key-estfila_enviado"] button[kind$="Active"] p{color:var(--green)!important;}
+.st-key-masopc [data-testid="stExpander"] summary{padding:12px 18px!important;}
+
+/* Móvil */
+@media (max-width:640px){
+.toprow{flex-direction:column;align-items:stretch;gap:12px;}
+.toprow-title{white-space:normal;font-size:21px;}
+.stats{gap:6px;}.stat{padding:9px 4px;border-radius:11px;}.stat-n{font-size:17px;}.stat-l{font-size:8px;letter-spacing:.6px;}
+.st-key-paso1{padding:16px 14px 18px;}
+.st-key-paso1 [data-testid="stColumn"]{min-width:calc(50% - .5rem)!important;flex:1 1 calc(50% - .5rem)!important;}
+.st-key-paso1 [data-testid="stHorizontalBlock"]{gap:.5rem!important;}
+[data-testid="stTabs"] [role="tab"]{padding:8px 11px!important;font-size:12px!important;}
+}
 </style>"""
 
 def pick_folder():
@@ -613,8 +641,6 @@ def update_client(old_name, new_ga4, new_sc, new_logo=""):
 
 st.set_page_config(page_title="SEO Reports - Inpulsia", page_icon="https://inpulsia.es/wp-content/uploads/2025/12/favicon-inpulsia.png", layout="wide")
 st.markdown(CSS, unsafe_allow_html=True)
-st.markdown('''<div class="hdr"><img src="https://inpulsia.es/wp-content/uploads/2025/12/inpulsia-logo-2.png" alt="Inpulsia"><span class="badge">SEO Reports</span></div>''', unsafe_allow_html=True)
-
 now = datetime.now()
 prev_month = now.month-1 if now.month>1 else 12
 prev_year  = now.year if now.month>1 else now.year-1
@@ -626,28 +652,25 @@ n_ok, n_bad, n_unk = _states.count("ok"), _states.count("error"), _states.count(
 _ia_used, _ia_limit = gemini_usage_today()
 _ia_left = max(0, _ia_limit - _ia_used)
 _ia_cls = "bad" if _ia_left == 0 else ""
-st.markdown(f'''<div class="toprow"><p class="toprow-title">Informes SEO · <span>{MESES[prev_month]} {prev_year}</span></p><div class="stats">
-<div class="stat"><span class="stat-n">{n_ok}<small style="font-size:12px;color:var(--muted)">/{len(clients)}</small></span><span class="stat-l">Con acceso</span></div>
-<div class="stat"><span class="stat-n {'bad' if n_bad else 'mut'}">{n_bad}</span><span class="stat-l">Con error</span></div>
-<div class="stat"><span class="stat-n {'mut' if n_unk == 0 else ''}">{n_unk}</span><span class="stat-l">Sin verificar</span></div>
-<div class="stat"><span class="stat-n {_ia_cls}">{_ia_left}<small style="font-size:12px;color:var(--muted)">/{_ia_limit}</small></span><span class="stat-l">Gemini hoy</span></div>
-</div></div>''', unsafe_allow_html=True)
-
 # Estado de credenciales: se prueba Ads con el primer cliente marcado (o con Customer ID)
 _ads_ids = [get_ads_id(c) for c in sorted(clients, key=lambda c: not get_ads_flag(c))]
 _cred = credentials_status(next((x for x in _ads_ids if x), ""))
-st.markdown('<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-6px 0 10px;">'
-            '<span style="font-size:10px;color:var(--muted);letter-spacing:1.5px;text-transform:uppercase;margin-right:4px;">Estado</span>'
-            + "".join(f'<span class="pill {st_}" title="{html.escape(d)}">{"✓" if st_ == "ok" else "!"} {lbl}</span>' for lbl, st_, d in _cred)
-            + '</div>', unsafe_allow_html=True)
+with st.container(key="cabecera", horizontal=True, vertical_alignment="center"):
+    st.markdown('<div class="hdr"><img src="https://inpulsia.es/wp-content/uploads/2025/12/inpulsia-logo-2.png" alt="Inpulsia"><div class="hdr-st">'
+                + "".join(f'<span class="pill {st_}" title="{html.escape(d)}">{"✓" if st_ == "ok" else "!"} {lbl}</span>' for lbl, st_, d in _cred)
+                + '</div></div>', unsafe_allow_html=True)
+    if st.button("⚙ Config", key="toggle_config", width="content"):
+        st.session_state["show_config"] = not st.session_state.get("show_config", False)
 for _lbl, _st, _d in _cred:
     if _st == "bad":
         st.caption(f"⚠️ {_lbl}: {_d}")
 
-_s, _cfg_col = st.columns([5, 1])
-with _cfg_col:
-    if st.button("⚙ Config", use_container_width=True, key="toggle_config"):
-        st.session_state["show_config"] = not st.session_state.get("show_config", False)
+st.markdown(f'''<div class="toprow"><p class="toprow-title">Informes SEO · <span>{MESES[prev_month]} {prev_year}</span></p><div class="stats">
+<div class="stat"><span class="stat-n">{n_ok}<small>/{len(clients)}</small></span><span class="stat-l">Con acceso</span></div>
+<div class="stat"><span class="stat-n {'bad' if n_bad else 'mut'}">{n_bad}</span><span class="stat-l">Con error</span></div>
+<div class="stat"><span class="stat-n {'mut' if n_unk == 0 else ''}">{n_unk}</span><span class="stat-l">Sin verificar</span></div>
+<div class="stat"><span class="stat-n {_ia_cls}">{_ia_left}<small>/{_ia_limit}</small></span><span class="stat-l">Gemini hoy</span></div>
+</div></div>''', unsafe_allow_html=True)
 
 if st.session_state.get("show_config"):
     st.markdown('<div class="card"><p class="card-t">Configuración</p>', unsafe_allow_html=True)
@@ -744,7 +767,7 @@ _prefs = load_prefs()
 for _k, _v in _prefs.items():
     st.session_state.setdefault(_k, _v)
 
-tab1, tab2 = st.tabs(["Generar informe", "Clientes"])
+tab1, tab3, tab2 = st.tabs(["Generar informe", "Estado del mes", "Clientes"], key="tabs", on_change="rerun")
 
 
 def status_icon(c):
@@ -870,6 +893,16 @@ def show_proposals(tipo, sel, month, year):
         st.fragment(_proposal_rows, run_every=3 if polling else None)(tipo, sel, month, year, polling)
 
 
+def mark_done(results, month, year):
+    """Apunta los informes hechos en «Estado del mes». Si no se puede escribir, el informe vale igual."""
+    try:
+        for c, r in results:
+            if r["rc"] == 0:
+                ei.informe_generado(c, month, year)
+    except OSError as e:
+        st.caption(f"⚠️ No se ha podido apuntar el estado del mes: {e}")
+
+
 def execute_batch(sel, params, keep=None):
     """Genera los informes de `sel`. keep: resultados de una tanda anterior que se conservan
     (al reintentar los fallidos, los que ya salieron bien siguen en la lista)."""
@@ -894,6 +927,7 @@ def execute_batch(sel, params, keep=None):
             r = run_report(main_cmd(c, month, year, *opts), st.empty(), env=env_for(0))
             if r["rc"] == 0:
                 status.update(label="Informe generado", state="complete")
+                mark_done([(c, r)], month, year)
                 st.session_state["last_report"] = {"client": display_name(c), "month": MESES[month], "year": year,
                                                    "filepath": r["filepath"], "drive_url": r["drive_url"],
                                                    "propuestas": r["propuestas"], "warns": r["warns"], "drops": r["drops"]}
@@ -926,6 +960,7 @@ def execute_batch(sel, params, keep=None):
     prog.empty()
     for ph in rows.values():
         ph.empty()
+    mark_done(res.items(), month, year)
     st.session_state["last_batch"] = {"results": list(keep or []) + [(c, res[c]) for c in sel], "params": params}
     launch_proposals([(c, res[c]) for c in sel], params)
 
@@ -941,6 +976,8 @@ def show_batch(batch):
     for c, r in results:
         link = f" · [Abrir en Drive]({r['drive_url']})" if r["drive_url"] else ""
         fname = f" · `{os.path.basename(r['filepath'])}`" if r["filepath"] else ""
+        if r["filepath"] and os.path.exists(r["filepath"].rsplit(".", 1)[0] + ".pdf"):
+            fname += " + PDF"
         icon = "❌" if r["rc"] != 0 else ("⚠️" if r["warns"] else "✅")
         st.markdown(f"{icon} **{display_name(c)}**{fname}{link}")
         if r["rc"] != 0:
@@ -976,11 +1013,17 @@ with tab1:
         else:  # descarta clientes borrados/renombrados desde la última selección
             st.session_state["sel_clients"] = [c for c in st.session_state["sel_clients"] if c in clients]
         with st.container(key="paso1"):
-            st.markdown('<p class="card-t">1 · Clientes</p>', unsafe_allow_html=True)
-            _sa1, _sa2, _sa4, _sa3 = st.columns(4)
+            st.markdown('<p class="card-t">Clientes y mes</p>', unsafe_allow_html=True)
+            _sa1, _sa5, _sa2, _sa4, _sa3 = st.columns(5)
             with _sa1:
                 if st.button("Seleccionar todos", use_container_width=True, key="sel_all"):
                     st.session_state["sel_clients"] = clients
+            with _sa5:
+                if st.button("Pendientes del mes", use_container_width=True, key="sel_pend",
+                             help="Los que aún no tienen el informe del mes elegido abajo"):
+                    _est = ei.estados(clients, st.session_state.get("gen_month", prev_month),
+                                      st.session_state.get("gen_year", prev_year), get_output_dir())
+                    st.session_state["sel_clients"] = [c for c in clients if _est[c] == "pendiente"]
             with _sa2:
                 if st.button("Solo con acceso OK", use_container_width=True, key="sel_ok"):
                     st.session_state["sel_clients"] = [c for c in clients if ac.state_of(status_all.get(c)) == "ok"]
@@ -995,26 +1038,19 @@ with tab1:
             if n_bad or n_unk:
                 st.caption(f"❌ {n_bad} con error de acceso · ⚪ {n_unk} sin verificar — usa «Verificar todos» en la pestaña Clientes.")
             _marked = [c for c in sel_clients if get_ads_flag(c) and get_ads_id(c)]
-            if _marked:
-                st.caption(f"📣 Google Ads + archivo de propuestas en {len(_marked)} de {len(sel_clients)} cliente(s) "
-                           f"({', '.join(display_name(c) for c in _marked[:5])}{'…' if len(_marked) > 5 else ''}) · +{len(_marked)} llamada(s) de Gemini, sin respaldo de pago")
-
-        # ── 2 · Periodo y diseño ──
-        with st.container(key="paso2"):
-            st.markdown('<p class="card-t">2 · Periodo y diseño</p>', unsafe_allow_html=True)
-            col1, col2, col3 = st.columns(3)
+            st.session_state.setdefault("gen_month", prev_month)   # sin «index»: «Preparar los pendientes» los fija
+            st.session_state.setdefault("gen_year", prev_year)
+            col1, col2 = st.columns(2)
             with col1:
-                month = st.selectbox("Mes", list(MESES.keys()), index=prev_month-1, format_func=lambda m:MESES[m])
+                month = st.selectbox("Mes", list(MESES.keys()), format_func=lambda m: MESES[m], key="gen_month")
             with col2:
-                years = list(range(now.year,now.year-4,-1))
-                year  = st.selectbox("Año", years, index=years.index(prev_year))
-            with col3:
-                design_opt = st.selectbox("Diseño", ["Inpulsia 2", "Inpulsia 1"], key="design")
-                design_val = {"Inpulsia 1": "inpulsia1", "Inpulsia 2": "inpulsia2"}[design_opt]
+                years = list(range(now.year, now.year-4, -1))
+                year = st.selectbox("Año", years, key="gen_year")
 
-        # ── 3 · Opciones ──
-        with st.container(key="paso3"):
-            st.markdown('<p class="card-t">3 · Opciones</p>', unsafe_allow_html=True)
+        # Todo lo demás, plegado: lo que se salga de lo habitual se ve en el resumen de encima del botón
+        with st.container(key="masopc"), st.expander("Más opciones"):
+            design_opt = st.selectbox("Diseño", ["Inpulsia 2", "Inpulsia 1"], key="design")
+            design_val = {"Inpulsia 1": "inpulsia1", "Inpulsia 2": "inpulsia2"}[design_opt]
             sections_sel = st.multiselect("Secciones", ALL_SECTIONS, format_func=lambda s:SECTION_LABELS[s], key="sections")
             _nc1, _nc2, _nc3 = st.columns([1, 1, 1], vertical_alignment="center")
             with _nc1:
@@ -1052,6 +1088,10 @@ with tab1:
                             unsafe_allow_html=True)
                 st.caption(f"Cifras del informe × {boost_val.replace('.', ',')} · el archivo de propuestas usa los datos reales")
 
+            if _marked:
+                st.caption(f"📣 Google Ads + archivo de propuestas en {len(_marked)} de {len(sel_clients)} cliente(s) "
+                           f"({', '.join(display_name(c) for c in _marked[:5])}{'…' if len(_marked) > 5 else ''}) · +{len(_marked)} llamada(s) de Gemini, sin respaldo de pago")
+
         # ── cuota de IA: estimación y reparto ──
         _n_sel = len(sel_clients)
         _claude_backup = bool(get_api_key())
@@ -1082,8 +1122,15 @@ with tab1:
                 _parts.append(f"{len(_marked)} con Ads")
             if boost_val != "1.0":
                 _parts.append(f'<span class="warn">ajuste {boost_opt}</span>')
+            if len(sections_sel) < len(ALL_SECTIONS):
+                _parts.append(f"{len(sections_sel)} de {len(ALL_SECTIONS)} secciones")
+            if not include_notes:
+                _parts.append("sin notas")
+            if new_ai:
+                _parts.append("texto nuevo")
             if upload_drive:
                 _parts.append("a Drive")
+            _parts += [t for on, t in ((web_posts, "+ posts en borrador"), (do_marketing, "+ Marketing")) if on]
             st.markdown(f'<div class="summary">{" · ".join(_parts)}</div>', unsafe_allow_html=True)
 
         _cur_prefs = {k: st.session_state.get(k, v) for k, v in PREF_DEFAULTS.items()}
@@ -1192,6 +1239,53 @@ def _verify_flash(c, entry):
     return ("error", f"{c} — {ac.error_text(entry)}")
 
 
+EST_LABELS = {"pendiente": "Pendiente", "generado": "Generado", "revisado": "Revisado", "enviado": "Enviado"}
+
+
+def _prepare_pending(sel, month, year):
+    """Lleva los pendientes a «Generar informe» (en un callback: sus controles ya están pintados)."""
+    st.session_state.update(sel_clients=sel, gen_month=month, gen_year=year, tabs="Generar informe")
+
+
+with tab3:
+    if not clients:
+        st.caption("No hay clientes todavía.")
+    else:
+        em1, em2, em3 = st.columns([2, 1.3, 2.2], vertical_alignment="bottom")
+        with em1:
+            e_month = st.selectbox("Mes", list(MESES), index=prev_month - 1, format_func=lambda m: MESES[m], key="est_month")
+        with em2:
+            e_year = st.selectbox("Año", years, index=years.index(prev_year), key="est_year")
+        _est = ei.estados(clients, e_month, e_year, get_output_dir())
+        _cnt = {e: sum(1 for v in _est.values() if v == e) for e in ei.ESTADOS}
+        _pend = [c for c in clients if _est[c] == "pendiente"]
+        with em3:
+            st.button(f"Preparar los {len(_pend)} pendientes" if len(_pend) != 1 else "Preparar el pendiente", type="primary",
+                      use_container_width=True, disabled=not _pend, key="est_prepare",
+                      on_click=_prepare_pending, args=(_pend, e_month, e_year),
+                      help="Los deja elegidos en «Generar informe»; no genera nada todavía")
+        _done = len(clients) - _cnt["pendiente"]
+        st.progress(_done / len(clients), text=f"{_done} de {len(clients)} hechos · {_cnt['enviado']} enviado{'s' if _cnt['enviado'] != 1 else ''}")
+        e_flt = st.segmented_control("Ver", ["todos"] + ei.ESTADOS, default="todos", required=True, key="est_flt", label_visibility="collapsed",
+                                     format_func=lambda e: f"Todos {len(clients)}" if e == "todos" else f"{EST_LABELS[e]} {_cnt[e]}")
+        _rows = [c for c in clients if e_flt in ("todos", _est[c])]
+        if not _rows:
+            st.caption("Ningún cliente en ese estado.")
+
+        def _set_estado(c, key):
+            ei.marcar(c, e_month, e_year, st.session_state[key])
+
+        with st.container(key="estlista"):
+            for c in _rows:
+                _k = f"est_{e_year}_{e_month}_{c}"
+                st.session_state[_k] = _est[c]   # manda el estado real: puede haber cambiado al generar
+                with st.container(key=f"estfila_{_est[c]}_{c}", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+                    st.markdown(f'<span class="cli-n">{html.escape(display_name(c))}</span>', unsafe_allow_html=True, width="content")
+                    st.segmented_control("Estado", ei.ESTADOS, format_func=EST_LABELS.get, required=True, key=_k,
+                                         on_change=_set_estado, args=(c, _k), label_visibility="collapsed", width="content")
+        st.caption("«Generado» se marca solo al crear el informe. Si vuelves a generar uno revisado, vuelve a «Generado».")
+
+
 with tab2:
     _flash = st.session_state.pop("flash", None)
     if _flash:
@@ -1298,7 +1392,8 @@ with tab2:
                 pills += f'<span class="pill {_ads_st}">ADS · {html.escape(fmt_customer_id(ads_id))}</span>'
             pills += wp_pill(c)
             _nc = _caps_by[c]
-            pills += (f'<span class="pill ok">CAPTURAS · {_nc}</span>' if _nc else '<span class="pill unk">SIN CAPTURAS</span>')
+            if _nc:
+                pills += f'<span class="pill ok">CAPTURAS · {_nc}</span>'
             if entry:
                 pills += f'<span class="cli-age">{ac.age_label(entry)}</span>'
             err = "".join(f'<div class="cli-err">{html.escape(t)}</div>'

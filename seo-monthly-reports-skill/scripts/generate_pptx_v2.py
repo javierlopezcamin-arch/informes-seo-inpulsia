@@ -17,11 +17,12 @@ from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.dml.color import RGBColor
 
-from utils import MESES, get_output_dir, fmt_int, fmt_dec, fmt_pct, fmt_text_num, display_name
-from generate_pptx import _get_logo, _get_client_logo, convert_to_pdf, _CACHE_DIR  # noqa: F401 (reexport)
+from utils import MESES, get_output_dir, fmt_int, fmt_dec, fmt_pct, fmt_text_num, display_name, NBSP
+from generate_pptx import _get_logo, _get_client_logo, _logo_is_light, convert_to_pdf, _CACHE_DIR  # noqa: F401 (reexport)
 from generate_pptx import ROW_H, ROW_H_MIN, _rows_fit, _paginate_rows, _paginate_text
 from generate_pptx import (NARR_SIZE, SHORT_ROWS, TABLE_FONT, TABLE_HEAD_FONT, _narr_bottom, _clip,
                            _short_table, _table_font, _text_lines)
+from generate_pptx import _ai_note, _mom_text, _compact_dominance, _compact_targets, _ads_tables_fit, _recs_layout
 from generate_pptx import _positive_delta, _ai_slide_data, _conv_slide_data, _dominance_rows, _targets_rows, _crux_rows
 
 try:
@@ -221,7 +222,9 @@ def add_cover(prs, client_name, month, year, client_logo=None):
     ring_d = 3.05
     rx, ry = 6.45, 1.05
     _oval(s, rx - 0.12, ry - 0.12, ring_d + 0.24, LIME)        # halo lima
-    ring = _oval(s, rx, ry, ring_d, WHITE)                      # disco blanco
+    # Un logo claro (letras blancas) no se ve sobre blanco: el disco pasa a navy
+    light = bool(client_logo) and _logo_is_light(client_logo)
+    ring = _oval(s, rx, ry, ring_d, NAVY if light else WHITE)
     ring.line.color.rgb = NAVY
     ring.line.width = Pt(2.5)
     if client_logo:
@@ -436,27 +439,30 @@ def add_double_image(prs, kicker, title, img_l, label_l, img_r, label_r, section
 TABLE_W = 8.3
 
 
-def _render_table(slide, headers, rows, y_table, col_widths, row_h=ROW_H, font=TABLE_FONT):
+def _render_table(slide, headers, rows, y_table, col_widths, row_h=ROW_H, font=TABLE_FONT,
+                  x=0.6, width=TABLE_W):
     n_rows, n_cols = len(rows) + 1, len(headers)
-    gframe = slide.shapes.add_table(n_rows, n_cols, Inches(0.6), Inches(y_table),
-                                    Inches(TABLE_W), Inches(row_h * n_rows))
+    gframe = slide.shapes.add_table(n_rows, n_cols, Inches(x), Inches(y_table),
+                                    Inches(width), Inches(row_h * n_rows))
     table = gframe.table
     table.first_row = False
     table.horz_banding = False
     widths = col_widths or [1] * n_cols
     for i, cw in enumerate(widths):
-        table.columns[i].width = Inches(TABLE_W * cw / sum(widths))
-    first_col_w = TABLE_W * widths[0] / sum(widths) - 0.2
+        table.columns[i].width = Inches(width * cw / sum(widths))
+    first_col_w = width * widths[0] / sum(widths) - 0.2
+    side = Inches(0.1 if width == TABLE_W else 0.06)   # tabla estrecha: menos margen lateral
 
     for j, hd in enumerate(headers):
         cell = table.cell(0, j)
         cell.fill.solid()
         cell.fill.fore_color.rgb = NAVY
+        cell.margin_left = cell.margin_right = side
         cell.margin_top = cell.margin_bottom = Inches(0.03)
         cell.vertical_anchor = MSO_ANCHOR.MIDDLE
         p = cell.text_frame.paragraphs[0]
         p.text = hd.upper()
-        p.font.size = Pt(TABLE_HEAD_FONT)
+        p.font.size = Pt(min(TABLE_HEAD_FONT, font - 1))
         p.font.bold = True
         p.font.name = F_BODY_SB
         p.font.color.rgb = LIME
@@ -468,10 +474,11 @@ def _render_table(slide, headers, rows, y_table, col_widths, row_h=ROW_H, font=T
             cell = table.cell(i, j)
             cell.fill.solid()
             cell.fill.fore_color.rgb = WHITE if i % 2 else SOFT
+            cell.margin_left = cell.margin_right = side
             cell.margin_top = cell.margin_bottom = Inches(0.02)
             cell.vertical_anchor = MSO_ANCHOR.MIDDLE
             p = cell.text_frame.paragraphs[0]
-            p.text = _clip(val, first_col_w, font) if j == 0 else str(val)
+            p.text = _clip(val, first_col_w, font) if j == 0 else str(val) or NBSP   # vacía, la fila crecería
             p.font.size = Pt(font)
             p.font.name = F_BODY
             p.font.color.rgb = NAVY
@@ -503,6 +510,37 @@ def add_table(prs, kicker, title, headers, rows, narrative, section, col_widths=
         idx += count
         if note and page == len(pages) - 1:
             _insight_box(s, note)
+
+
+def add_image_table(prs, kicker, title, img_path, headers, rows, narrative, section, col_widths):
+    """Gráfica a la izquierda y su tabla a la derecha: el mismo tema en una sola diapositiva."""
+    s = _slide(prs)
+    _decor(s)
+    _header(s, kicker, title, section)
+    top, bottom = _narrative(s, narrative), 5.35
+    img_w, table_w = 3.2, 4.95
+    from PIL import Image as _PIL
+    with _PIL.open(img_path) as im:
+        ratio = im.width / im.height
+    w = min(img_w, (bottom - top) * ratio)
+    s.shapes.add_picture(img_path, Inches(0.6 + (img_w - w) / 2), Inches(top), width=Inches(w), height=Inches(w / ratio))
+    row_h = min(0.34, (bottom - top) / (len(rows) + 1))
+    _render_table(s, headers, rows, top, col_widths, row_h, 11 if row_h >= 0.3 else 10,
+                  x=0.6 + TABLE_W - table_w, width=table_w)
+
+
+def add_two_tables(prs, kicker, title, narrative, tables, section):
+    """Dos tablas cortas, una bajo otra. tables: [(rótulo, cabeceras, filas, anchos), …]"""
+    s = _slide(prs)
+    _decor(s)
+    _header(s, kicker, title, section)
+    y = _narrative(s, narrative)
+    n = sum(len(t[2]) + 1 for t in tables)
+    row_h = min(0.36, (5.35 - y - 0.42 * len(tables)) / n)
+    for label, headers, rows, widths in tables:
+        _text(s, 0.6, y, TABLE_W, 0.28, label, size=11.5, color=NAVY, font=F_BODY_SB)
+        _render_table(s, headers, rows, y + 0.29, widths, row_h, _table_font(row_h))
+        y += 0.42 + row_h * (len(rows) + 1)
 
 
 # ── Keywords ganadas / perdidas ──────────────────────────────
@@ -650,13 +688,40 @@ def add_panel_screenshots(prs, client_name):
 # ── Análisis y Recomendaciones ───────────────────────────────
 
 def add_recommendations(prs, recommendations, anomalies, section):
-    # Con logros del mes el contenido no cabe en 1 slide → 2 slides.
-    if anomalies:
+    layout = _recs_layout(recommendations, anomalies, 8.0)
+    if layout:
+        _add_recommendations_joint(prs, recommendations, anomalies, section, *layout)
+    elif anomalies:   # textos largos: 2 diapositivas
         _add_recommendations_slide1(prs, anomalies, section)
         if recommendations:
             _add_recommendations_slide2(prs, recommendations, section)
     else:
         _add_recommendations_single(prs, recommendations, section)
+
+
+def _add_recommendations_joint(prs, recommendations, anomalies, section, tops, recs):
+    """Logros y recomendaciones en una diapositiva."""
+    s = _slide(prs)
+    _decor(s)
+    _header(s, "lo que ha funcionado y qué hacer ahora", "ANÁLISIS Y RECOMENDACIONES", section)
+    y = 1.85
+    _text(s, 0.6, y, 8.3, 0.3, "Logros del mes", size=12, color=NAVY, font=F_BODY_SB)
+    y += 0.32
+    for a, h in zip(anomalies, tops):
+        _round(s, 0.6, y + 0.03, 0.05, h - 0.1, RGBColor(0xF0, 0xA8, 0x20), radius=0.0)
+        _text(s, 0.8, y, 8.0, h - 0.06, a, size=11.5, color=NAVY, font=F_BODY)
+        y += h
+    y += 0.12
+    _text(s, 0.6, y, 8.3, 0.3, "Recomendaciones", size=12, color=NAVY, font=F_BODY_SB)
+    y += 0.34
+    for i, (rec, h) in enumerate(zip(recommendations, recs), 1):
+        chip = _round(s, 0.6, y, 0.32, 0.32, NAVY, radius=0.3)
+        cp = chip.text_frame.paragraphs[0]
+        cp.alignment = PP_ALIGN.CENTER
+        cr = cp.add_run(); cr.text = str(i); cr.font.size = Pt(11); cr.font.bold = True
+        cr.font.name = F_TITLE; cr.font.color.rgb = LIME
+        _text(s, 1.1, y, 7.65, h - 0.08, rec, size=11.5, color=NAVY, font=F_BODY, anchor=MSO_ANCHOR.MIDDLE)
+        y += h
 
 
 def _add_recommendations_slide1(prs, anomalies, section):
@@ -872,18 +937,17 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
         lbl = f"{int(num)}. Tráfico Web"
 
         mom_metrics = mom.get('metrics', [])
-        if gcharts and mom_metrics:
-            pm = month - 1 if month > 1 else 12
-            img = gcharts.mom_change_bars(mom_metrics, MESES.get(pm, "el mes anterior"))
+        prev_name = MESES.get(month - 1 if month > 1 else 12, "el mes anterior")
+        img_trend = gcharts.trend_line_6m(historical) if gcharts and len(historical) >= 3 else None
+        if gcharts and mom_metrics and not img_trend:   # con tendencia, la comparativa va en su entradilla
+            img = gcharts.mom_change_bars(mom_metrics, prev_name)
             if img:
                 add_image(prs, "mes contra mes", "COMPARATIVA MENSUAL", img,
                           mom.get('narrative', ''), lbl)
 
-        if gcharts and len(historical) >= 3:
-            img = gcharts.trend_line_6m(historical)
-            if img:
-                add_image(prs, "la evolución reciente", "TENDENCIA · 6 MESES", img,
-                          "Usuarios e impresiones en los últimos meses.", lbl)
+        if img_trend:
+            add_image(prs, "la evolución reciente", "TENDENCIA · 6 MESES", img_trend,
+                      _mom_text(mom, prev_name) or "Usuarios e impresiones en los últimos meses.", lbl)
 
         add_kpi(prs, "lo más importante", "TRÁFICO WEB", traffic['narrative'], [
             {"label": "Usuarios", "value": fmt_int(traffic['users']), "delta": traffic.get('d_users', '')},
@@ -906,11 +970,13 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
         lbl = f"{int(num)}. Canales y Audiencia"
 
         ch_list = channels_d.get('channels', [])
+        ai_note = None
         if gcharts and ch_list:
             img = gcharts.channels_donut(ch_list)
             if img:
+                ai_note = _ai_note(analysis)
                 add_image(prs, "de dónde llegan", "CANALES DE ADQUISICIÓN", img,
-                          channels_d.get('narrative', ''), lbl)
+                          channels_d.get('narrative', ''), lbl, note=ai_note)
 
         dev_dict = devices_d.get('devices', {})
         if gcharts and (dev_dict or top_countries):
@@ -923,7 +989,7 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
                                  img_geo, "Usuarios por país", lbl)
 
         _ai = _ai_slide_data(analysis)
-        if _ai:
+        if _ai and not ai_note:
             add_table(prs, "nuevas formas de llegar", "VISITAS DESDE ASISTENTES DE IA", ["Asistente", "Visitas"],
                       _ai[0], _ai[1], lbl, col_widths=[6.5, 2.2])
 
@@ -952,9 +1018,9 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
         num = sec_nums["Keywords y Páginas"]
         lbl = f"{int(num)}. Keywords y Páginas"
 
-        kws = kw.get('top_keywords', [])[:9]
+        note = insights.get('keywords') if include_notes else None
+        kws = kw.get('top_keywords', [])[:8 if note else 9]   # con nota, 8: que no pase a otra diapositiva
         if kws:
-            note = insights.get('keywords') if include_notes else None
             add_table(prs, "tus mejores términos", "TOP KEYWORDS",
                       ["Keyword", "Posición", "Impresiones", "Clics", "CTR"],
                       [[k['query'], fmt_dec(k['position']), fmt_int(k['impressions']),
@@ -963,21 +1029,29 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
 
         dom = analysis.get('dominance') or {}
         if dom:
-            img = gcharts.dominance_bars(dom['series']) if gcharts and dom.get('growing') else None
-            if img:
+            img = (gcharts.dominance_bars(dom['series'], compact=bool(dom.get('top')))
+                   if gcharts and dom.get('growing') else None)
+            if img and dom.get('top'):
+                heads, rows, widths = _compact_dominance(analysis)
+                add_image_table(prs, "donde ya nos encuentran", "EN LA PRIMERA PÁGINA DE GOOGLE", img, heads, rows,
+                                dom['narrative'], lbl, widths)
+            elif img:
                 add_image(prs, "donde ya somos referencia", "BÚSQUEDAS QUE DOMINAMOS", img, dom['narrative'], lbl)
-            if dom.get('top'):
+            elif dom.get('top'):
                 add_table(prs, "donde ya nos encuentran", "EN LA PRIMERA PÁGINA DE GOOGLE",
                           ["Keyword", "Posición", "Antes", "Mejora", "Clics"],
                           _dominance_rows(analysis), dom['narrative'], lbl, col_widths=[3.8, 1.05, 1.05, 1.4, 1.0])
         tg = analysis.get('targets') or {}
         if tg:
-            img = gcharts.target_positions_line(tg['labels'], tg['series']) if gcharts else None
+            img = gcharts.target_positions_line(tg['labels'], tg['series'], compact=True) if gcharts else None
             if img:
-                add_image(prs, "las búsquedas que más importan", "EVOLUCIÓN KEYWORDS OBJETIVO", img, tg['narrative'], lbl)
-            add_table(prs, "las búsquedas que más importan", "KEYWORDS OBJETIVO",
-                      ["Keyword", "Ahora", "Mejor posición", "Evolución", "Clics"],
-                      _targets_rows(analysis), tg['narrative'], lbl, col_widths=[3.5, 1.4, 1.4, 1.2, 0.8])
+                heads, rows, widths = _compact_targets(analysis)
+                add_image_table(prs, "las búsquedas que más importan", "KEYWORDS OBJETIVO", img, heads, rows,
+                                tg['narrative'], lbl, widths)
+            else:
+                add_table(prs, "las búsquedas que más importan", "KEYWORDS OBJETIVO",
+                          ["Keyword", "Ahora", "Mejor posición", "Evolución", "Clics"],
+                          _targets_rows(analysis), tg['narrative'], lbl, col_widths=[3.5, 1.4, 1.4, 1.2, 0.8])
 
         add_keyword_movements(prs, kw_moves, lbl)
         add_opportunities(prs, opps, lbl)
@@ -1014,6 +1088,12 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
         ], lbl)
         if include_notes and ads.get('insight'):
             _insight_box(prs.slides[-1], ads['insight'])
+        # Con una sola acción la tabla no aporta nada que no diga ya la diapositiva de Ads
+        by_action = (ads.get('conversions_by_action') or []) if show_conv else []
+        by_action = by_action[:8] if len(by_action) >= 2 else []
+        act_cols, act_w = ["Acción de conversión", "Conversiones"], [6.5, 2.2]
+        act_rows = [[a['name'], fmt_int(a['conversions'])] for a in by_action]
+        joint = bool(ads.get('campaigns') and by_action and _ads_tables_fit(ads))
         if ads.get('campaigns'):
             _name = lambda c: (c['name'][:42] + '…') if len(c['name']) > 42 else c['name']
             if show_conv:
@@ -1024,15 +1104,18 @@ def generate_pptx_v2(analysis: dict, client_name: str, sections: set = None,
                 cols = ["Campaña", "Inversión", "Impresiones", "Clics", "CPC"]
                 rows = [[_name(c), f"{fmt_dec(c['cost'], 2)} {cur}", fmt_int(c['impressions']), fmt_int(c['clicks']),
                          f"{fmt_dec(c['cpc'], 2)} {cur}"] for c in ads['campaigns'][:8]]
-            add_table(prs, "dónde se invierte", "CAMPAÑAS PRINCIPALES", cols, rows,
-                      "Campañas con mayor inversión durante el mes.",
-                      lbl, col_widths=[3.7, 1.5, 1.1, 1.1, 1.3])
-        # Con una sola acción la tabla no aporta nada que no diga ya la diapositiva de Ads
-        if show_conv and len(ads.get('conversions_by_action') or []) >= 2:
-            add_table(prs, "qué genera resultados", "CONVERSIONES POR TIPO", ["Acción de conversión", "Conversiones"],
-                      [[a['name'], fmt_int(a['conversions'])] for a in ads['conversions_by_action'][:8]],
-                      f"Coste por conversión del mes: {ads['cpa_label']}.",
-                      lbl, col_widths=[6.5, 2.2])
+            camp_w = [3.7, 1.5, 1.1, 1.1, 1.3]
+            if joint:
+                add_two_tables(prs, "dónde se invierte y qué genera", "CAMPAÑAS Y CONVERSIONES",
+                               f"Coste por conversión del mes: {ads['cpa_label']}.",
+                               [("Campañas con mayor inversión", cols, rows, camp_w),
+                                ("Conversiones por tipo", act_cols, act_rows, act_w)], lbl)
+            else:
+                add_table(prs, "dónde se invierte", "CAMPAÑAS PRINCIPALES", cols, rows,
+                          "Campañas con mayor inversión durante el mes.", lbl, col_widths=camp_w)
+        if act_rows and not joint:
+            add_table(prs, "qué genera resultados", "CONVERSIONES POR TIPO", act_cols, act_rows,
+                      f"Coste por conversión del mes: {ads['cpa_label']}.", lbl, col_widths=act_w)
 
     add_panel_screenshots(prs, client_name)
 

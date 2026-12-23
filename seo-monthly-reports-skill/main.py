@@ -366,6 +366,7 @@ def main():
 
     # ── 3. Analizar ─────────────────────────────────────────
     print(f"\n🔬 Analizando datos...")
+    insights['marca'] = {'client': client, 'site': sc_url}   # para no dar la propia marca como oportunidad
     analysis = analyze_seo_data(ga4_data, sc_data, ga4_prev, sc_prev, historical, args.notes_level,
                                 ads_data=ads_data, ads_prev=ads_prev, insights=insights)
     if ps_data:

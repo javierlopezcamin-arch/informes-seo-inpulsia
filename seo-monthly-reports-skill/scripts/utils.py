@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, json, hashlib, threading, time
+import os, re, json, hashlib, threading, time, unicodedata
 from datetime import datetime
 
 MESES = {
@@ -43,6 +43,43 @@ def write_env(path: str, content: str) -> None:
 
 
 _NAME_LOWER = {"de", "del", "la", "las", "el", "los", "y", "e", "en"}
+
+
+# Palabras corrientes en nombres de negocio: por sí solas no identifican a la marca
+_BRAND_COMMON = set("""piscinas piscines piscina clinica clnica dental dentista psicologa psiclga psicloga psicologia
+psicologo especialista asesor asesoria grupo procuradores tattoo studio estudio fotografia lotera loteria food fuego
+tejidos abogados consultoria arquitectura inmobiliaria santander madrid barcelona cantabria logopeda jardines transfer
+projects cars store music marketing oral web shop tienda revestimientos the and""".split())
+# Apellidos que también son producto («telas paredes»): solo cuentan con el nombre completo
+_BRAND_AMBIGUOUS = {"paredes"}
+
+
+def _plain(s: str) -> list:
+    """Palabras de un texto en minúsculas y sin tildes."""
+    s = "".join(c for c in unicodedata.normalize("NFD", (s or "").lower()) if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", s)
+
+
+def is_own_brand(query: str, client: str, site: str = "") -> bool:
+    """True si la búsqueda es el nombre del propio negocio («inpulsia», «impulsia», «inpulsia opiniones»).
+    Prudente: un nombre hecho solo de palabras corrientes («Logopeda Santander») no cuenta como marca,
+    porque también es la búsqueda que ese negocio quiere ganar."""
+    from difflib import SequenceMatcher
+    name, words = _plain((client or "").replace("_", " ")), _plain(query)
+    own = [w for w in name if w not in _BRAND_COMMON and w not in _BRAND_AMBIGUOUS and len(w) >= 3]
+    if not words or not (own or _BRAND_AMBIGUOUS & set(name)):
+        return False
+    host = re.sub(r"^(https?://|sc-domain:)?(www\.)?", "", (site or "").lower()).split("/")[0]
+    q = "".join(words)
+    for b in {"".join(name), "".join(_plain(host.rsplit(".", 1)[0]))}:
+        if len(b) >= 4 and (q == b or len(b) >= 6 and b in q):
+            return True
+        # Erratas solo si es toda la búsqueda: «como aplicar pintura» no es «Aplimar»
+        if len(b) >= 6 and len(words) <= 2 and own and SequenceMatcher(None, q, b).ratio() >= 0.85:
+            return True
+    if len(own) == 1:   # una sola palabra propia: basta con que aparezca
+        return len(own[0]) >= 5 and own[0] in words
+    return bool(own) and all(w in words for w in own)
 
 
 def display_name(key: str) -> str:

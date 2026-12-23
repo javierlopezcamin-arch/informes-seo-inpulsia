@@ -11,6 +11,7 @@ import json, html
 from concurrent.futures import ThreadPoolExecutor
 from utils import GEMINI_DAILY_LIMIT, gemini_usage, _CACHE_DIR, write_env, display_name
 import access_check as ac
+import propuestas_panel as pp
 
 PREFS_PATH = os.path.join(_CACHE_DIR, "ui_prefs.json")
 # Google Ads no es una sección elegible: la activa la marca de cada cliente (ADS_EN_INFORME_<CLIENTE>)
@@ -251,8 +252,8 @@ html,body,[data-testid="stAppViewContainer"]{background:var(--bg)!important;colo
 [data-testid="stProgress"] div[role="progressbar"]{background:var(--bg3)!important;}
 
 /* Formulario en 3 pasos: cada paso es una tarjeta (st.container con key) */
-.st-key-paso1,.st-key-paso2,.st-key-paso3{background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:20px 24px 22px;margin-bottom:4px;box-shadow:var(--shadow);}
-.st-key-paso1 .card-t,.st-key-paso2 .card-t,.st-key-paso3 .card-t{margin:0 0 4px;color:var(--text);}
+.st-key-paso1,.st-key-paso2,.st-key-paso3,.st-key-posts_wp,.st-key-marketing_card{background:var(--bg2);border:1px solid var(--line);border-radius:18px;padding:20px 24px 22px;margin-bottom:4px;box-shadow:var(--shadow);}
+.st-key-paso1 .card-t,.st-key-paso2 .card-t,.st-key-paso3 .card-t,.st-key-posts_wp .card-t,.st-key-marketing_card .card-t{margin:0 0 4px;color:var(--text);}
 [data-testid="stMultiSelect"] label[data-testid="stWidgetLabel"] p{color:var(--muted)!important;font-size:11px!important;font-weight:600!important;text-transform:uppercase!important;letter-spacing:1px!important;}
 .summary{font-size:13px;color:var(--muted);text-align:center;padding:10px 14px;margin:6px 0 2px;border:1px dashed var(--line2);border-radius:12px;}
 .summary b{color:var(--text);font-weight:600;}
@@ -566,6 +567,13 @@ def wp_pill(name):
            f"Rank Math conectado: {st_.get('n', 0)} palabras clave" if st_.get("ok") else "WordPress: no conecta")
     return f'<span class="pill {cls}" title="{html.escape(tip)}">WP</span>'
 
+def can_create_posts(name):
+    """Hay credenciales de WordPress y la última prueba de conexión no falló."""
+    if not (get_env_value(name, "WP_USER") and get_env_value(name, "WP_APP_PASSWORD")):
+        return False
+    from utils import cache_read
+    return (cache_read(f"wp_status_{name}", 24 * 365) or {}).get("ok", True)
+
 def count_caps(name):
     d = os.path.join(BASE_DIR, "capturas", name)
     if not os.path.isdir(d): return 0
@@ -781,6 +789,94 @@ def show_drops(drops):
                    + "\n".join(f"- {d}" for d in drops), icon="📉")
 
 
+def launch_proposals(done, params):
+    """Con los informes ya guardados, lanza aparte los posts y Marketing. Un fallo aquí no toca el informe."""
+    for tipo, sel in (("web", params.get("web_posts", ())), ("marketing", params.get("marketing", ()))):
+        for c, r in done:
+            if c in sel and r["rc"] == 0 and r["propuestas"].get(tipo):
+                try:
+                    pp.lanzar(c, params["month"], params["year"], tipo)
+                except Exception as e:
+                    r["warns"].append(f"⚠️ {PROPOSALS[tipo]['titulo']}: no se ha podido lanzar ({type(e).__name__}); usa su botón, más abajo.")
+
+
+def _posts_detail(c, month, year, s):
+    for p in s["posts"]:
+        wp = p.get("wp")
+        if not wp:
+            continue
+        st.markdown(f"[{html.escape(p['post']['titulo'])}]({wp['edit']})")
+        todo = wp.get("falta", []) + [f"Revisar: {a}" for a in p["post"].get("avisos", [])]
+        if todo:
+            with st.expander(f"Antes de publicar ({len(todo)})", expanded=False):
+                st.markdown("\n".join(f"- {html.escape(t)}" for t in todo))
+
+
+def _marketing_detail(c, month, year, s):
+    path = s["datos"].get("resultado", "")
+    if s["estado"] == "en_marcha" or not path or not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    d = s["datos"]["analisis"]
+    with st.expander(f"{len(d['prioridades'])} prioridades · {len(d['negativas'])} negativas · {len(s['datos']['anuncios'])} anuncios · "
+                     f"{len(d['pedidos'])} pedido{'' if len(d['pedidos']) == 1 else 's'} a web", expanded=False):
+        st.markdown(re.sub(r"(?m)^##", "####", text.split("\n", 1)[-1]))   # títulos más pequeños que en el archivo
+    st.download_button("Descargar", text.encode("utf-8"), file_name=os.path.basename(path), mime="text/markdown", key=f"mk_dl_{c}")
+    if pp.desfasado(c, month, year):
+        st.caption("El informe se ha vuelto a generar después de hacer Marketing.")
+        if st.button("Rehacer con los datos nuevos", key=f"mk_redo_{c}"):
+            ac.load_env()
+            pp.lanzar(c, month, year, "marketing", "--rehacer")
+            st.rerun()
+
+
+# Trabajos opcionales tras el informe: cada uno en su tarjeta y con su propio proceso
+PROPOSALS = {
+    "web": {"titulo": "Posts en WordPress", "key": "posts_wp", "ok": can_create_posts, "detalle": _posts_detail,
+            "boton": "Crear posts en borrador", "hecho": "borradores creados", "nada": "sin crear",
+            "texto": "Opcional. Claude redacta los posts del archivo de propuestas y se guardan en borrador; publicar es cosa tuya."},
+    "marketing": {"titulo": "Marketing", "key": "marketing_card", "ok": lambda c: bool(get_ads_flag(c) and get_ads_id(c)), "detalle": _marketing_detail,
+                  "boton": "Hacer Marketing", "hecho": "propuestas listas", "nada": "sin hacer",
+                  "texto": "Opcional. Prioridades, palabras negativas, anuncios y pedidos a Diseño web. En Google Ads no se cambia nada: lo aplicas tú."},
+}
+
+
+def _proposal_rows(tipo, sel, month, year, polling):
+    cfg, running = PROPOSALS[tipo], False
+    for c in sel:
+        s = pp.estado(c, month, year, tipo)
+        running |= s["estado"] == "en_marcha"
+        c1, c2 = st.columns([3, 1.4], vertical_alignment="center")
+        icon = {"hecho": "✅", "error": "❌", "en_marcha": "⏳"}.get(s["estado"], "·")
+        text = {"hecho": cfg["hecho"], "error": "no se ha completado", "en_marcha": s["paso"]}.get(s["estado"], cfg["nada"])
+        c1.markdown(f"{icon} **{display_name(c)}** · {html.escape(text)}")
+        if s["estado"] in ("", "error"):
+            if c2.button("Reintentar" if s["estado"] else cfg["boton"], key=f"{tipo}_run_{c}", use_container_width=True):
+                ac.load_env()
+                pp.lanzar(c, month, year, tipo)
+                st.rerun()
+        if s["estado"] == "error":
+            for a in s["avisos"][-3:]:
+                st.caption(f"⚠️ {html.escape(a)}")
+        cfg["detalle"](c, month, year, s)
+    if polling and not running:
+        st.rerun()   # ha terminado: se repinta sin refresco automático
+
+
+def show_proposals(tipo, sel, month, year):
+    """Tarjeta opcional: solo si el cliente tiene acceso y hay archivo de propuestas de ese mes."""
+    cfg = PROPOSALS[tipo]
+    sel = [c for c in sel if cfg["ok"](c) and (pp.propuesta(c, month, year, tipo) or pp.estado(c, month, year, tipo)["estado"])]
+    if not sel:
+        return
+    polling = any(pp.estado(c, month, year, tipo)["estado"] == "en_marcha" for c in sel)
+    with st.container(key=cfg["key"]):
+        st.markdown(f'<p class="card-t">{cfg["titulo"]} · {MESES[month]} {year}</p>', unsafe_allow_html=True)
+        st.caption(cfg["texto"])
+        st.fragment(_proposal_rows, run_every=3 if polling else None)(tipo, sel, month, year, polling)
+
+
 def execute_batch(sel, params, keep=None):
     """Genera los informes de `sel`. keep: resultados de una tanda anterior que se conservan
     (al reintentar los fallidos, los que ya salieron bien siguen en la lista)."""
@@ -791,8 +887,13 @@ def execute_batch(sel, params, keep=None):
     st.session_state.pop("last_batch", None)
 
     def env_for(i):
+        extra = {}
         # Sin cuota de Gemini: no se hace la llamada, pero sí se reutiliza una respuesta guardada
-        return dict(os.environ, IA_SIN_LLAMADAS="true") if budget is not None and i >= budget else None
+        if budget is not None and i >= budget:
+            extra["IA_SIN_LLAMADAS"] = "true"
+        if sel[i] in params.get("web_posts", ()):   # sin Ads marcado, el archivo WEB hay que pedirlo
+            extra[f"WEB_EN_INFORME_{sel[i]}"] = "true"
+        return dict(os.environ, **extra) if extra else None
 
     if n == 1 and not keep:
         c = sel[0]
@@ -803,6 +904,7 @@ def execute_batch(sel, params, keep=None):
                 st.session_state["last_report"] = {"client": display_name(c), "month": MESES[month], "year": year,
                                                    "filepath": r["filepath"], "drive_url": r["drive_url"],
                                                    "propuestas": r["propuestas"], "warns": r["warns"], "drops": r["drops"]}
+                launch_proposals([(c, r)], params)
                 return
             status.update(label="Error al generar", state="error")
         st.session_state["last_batch"] = {"results": [(c, r)], "params": params}
@@ -832,6 +934,7 @@ def execute_batch(sel, params, keep=None):
     for ph in rows.values():
         ph.empty()
     st.session_state["last_batch"] = {"results": list(keep or []) + [(c, res[c]) for c in sel], "params": params}
+    launch_proposals([(c, res[c]) for c in sel], params)
 
 
 def show_batch(batch):
@@ -931,6 +1034,21 @@ with tab1:
             new_ai = st.checkbox("Redactar de nuevo con IA", value=False, key="new_ai",
                                  help="Si este informe ya se generó con los mismos datos, se reutiliza el texto de IA "
                                       "guardado y no se gasta cuota. Marca esto para pedir una redacción nueva.")
+            # Solo aparece con WordPress conectado. Desmarcada por defecto y no se recuerda entre sesiones
+            _wp_sel = [c for c in sel_clients if can_create_posts(c)]
+            web_posts = bool(_wp_sel) and st.checkbox(
+                "Al terminar, crear los posts en borrador en WordPress", value=False, key="web_posts",
+                help="Con el informe ya guardado, Claude redacta los 2 posts propuestos y los deja en borrador con su SEO. "
+                     "Usa tu plan de Claude y nunca publica. Si falla, el informe no se ve afectado.")
+            if web_posts and len(_wp_sel) < len(sel_clients):
+                st.caption("Solo en los clientes con WordPress conectado: " + ", ".join(display_name(c) for c in _wp_sel))
+            _mk_sel = [c for c in sel_clients if PROPOSALS["marketing"]["ok"](c)]
+            do_marketing = bool(_mk_sel) and st.checkbox(
+                "Al terminar, hacer Marketing", value=False, key="do_marketing",
+                help="Con el informe ya guardado, Claude prepara las prioridades del mes, las palabras negativas, anuncios nuevos y los "
+                     "pedidos a Diseño web. Google Ads es de solo lectura: lo aplicas tú. Si falla, el informe no se ve afectado.")
+            if do_marketing and len(_mk_sel) < len(sel_clients):
+                st.caption("Solo en los clientes con Google Ads: " + ", ".join(display_name(c) for c in _mk_sel))
             boost_opt = st.segmented_control("Ajuste de datos", list(BOOSTS), default="Datos reales",
                                              required=True, key="boost")
             boost_val = BOOSTS[boost_opt]
@@ -988,7 +1106,8 @@ with tab1:
             _opts.append("--upload-drive")
         if new_ai:
             _opts.append("--new-ai")
-        params = {"month": month, "year": year, "opts": _opts, "ai_budget": ai_budget, "upload_drive": upload_drive}
+        params = {"month": month, "year": year, "opts": _opts, "ai_budget": ai_budget, "upload_drive": upload_drive,
+                  "web_posts": _wp_sel if web_posts else [], "marketing": _mk_sel if do_marketing else []}
 
         if _gen:
             st.session_state.pop("pending", None)
@@ -1060,6 +1179,10 @@ with tab1:
                                        mime="text/markdown", use_container_width=True, key=f"dl_prop_{_kind}")
         if _props:
             st.caption("Internos: se trabajan en los proyectos de Claude de Diseño web y Marketing. No enviar al cliente.")
+
+    if clients:
+        show_proposals("web", sel_clients, month, year)
+        show_proposals("marketing", sel_clients, month, year)
 
 
 def _norm(s):

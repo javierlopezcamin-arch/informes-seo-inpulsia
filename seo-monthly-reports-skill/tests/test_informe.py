@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime as real_dt
 from unittest import mock
@@ -14,6 +15,7 @@ import access_check as ac  # noqa: E402
 import caidas  # noqa: E402
 import etiquetas as et  # noqa: E402
 import extract_ga4  # noqa: E402
+import extract_pagespeed as psi  # noqa: E402
 import utils  # noqa: E402
 from analyze import SEOAnalyzer  # noqa: E402
 
@@ -122,6 +124,34 @@ class Etiquetas(unittest.TestCase):
     def test_paises(self):
         self.assertEqual([et.country_es(c) for c in ("Spain", "United States", "Côte d’Ivoire", "Atlantis")],
                          ["España", "Estados Unidos", "Côte d’Ivoire", "Atlantis"])
+
+
+class PageSpeed(unittest.TestCase):
+    def _run(self, fetch, max_wait=0.3):
+        saved = {}
+        with mock.patch.object(psi, "_fetch", fetch), mock.patch.object(psi, "cache_read", return_value=None), \
+                mock.patch.object(psi, "cache_write", saved.__setitem__), mock.patch("builtins.print"):
+            t0 = time.monotonic()
+            res = psi.finish_pagespeed(psi.start_pagespeed("sc-domain:x.es", max_wait))
+            return res, saved, time.monotonic() - t0
+
+    def test_rendimiento_atascado_no_bloquea(self):
+        def fetch(url, cats, deadline):
+            if "performance" in cats:
+                time.sleep(2)
+            return {"categories": {c: {"score": 0.96} for c in cats}}
+        res, saved, secs = self._run(fetch)
+        self.assertLess(secs, 1.5)
+        self.assertEqual((res["performance"], res["seo"], res["lcp"]), (None, 96, "—"))
+        self.assertTrue(all(k.endswith("_parcial") for k in saved))
+
+    def test_completo_y_fallo_total(self):
+        ok = lambda url, cats, deadline: {"categories": {c: {"score": 0.57} for c in cats}, "audits": {}}
+        res, saved, _ = self._run(ok)
+        self.assertEqual(res["performance"], 57)
+        self.assertFalse(any(k.endswith("_parcial") for k in saved))
+        res, saved, _ = self._run(mock.Mock(side_effect=OSError("sin red")))
+        self.assertEqual((res, saved), ({}, {}))
 
 
 if __name__ == "__main__":

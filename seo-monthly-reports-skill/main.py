@@ -29,7 +29,7 @@ if _creds and not os.path.isabs(_creds):
 sys.path.insert(0, os.path.join(_BASE_DIR, 'scripts'))
 from extract_ga4 import extract_ga4_data
 from extract_search_console import extract_search_console_data
-from extract_pagespeed import extract_pagespeed, extract_crux
+from extract_pagespeed import start_pagespeed, finish_pagespeed, extract_crux
 from extract_keywords import extract_keyword_tracking, target_keywords_for
 from extract_rankmath import extract_rankmath, rankmath_configured
 from extract_google_ads import extract_google_ads_data, customer_id_for, credentials_configured, friendly_error, ads_enabled_for
@@ -133,6 +133,10 @@ def main():
         return 0 if ok else 1
 
     # ── 2. Extraer datos ────────────────────────────────────
+    wanted = {x.strip() for x in args.sections.split(',') if x.strip()}
+    # PageSpeed es lo más lento: se lanza ya y se recoge en el paso 2e
+    ps_job = start_pagespeed(sc_url) if not wanted or 'pagespeed' in wanted else None
+
     failed = []
     print(f"\n📊 Extrayendo datos de Google Analytics 4...")
     try:
@@ -189,7 +193,6 @@ def main():
         sc_prev = {}
 
     # ── 2b'. Google Ads (opcional; un fallo no cancela el informe) ──
-    wanted = {x.strip() for x in args.sections.split(',') if x.strip()}
     # La marca del cliente (ADS_EN_INFORME_<CLIENTE>) activa Ads + archivo de propuestas.
     marked = ads_enabled_for(client)
     if marked:
@@ -289,12 +292,13 @@ def main():
     print(f"  ✅ {len(historical)} meses recopilados")
 
     # ── 2e. PageSpeed Insights ──────────────────────────────
-    print(f"\n⚡ Extrayendo PageSpeed Insights...")
-    try:
-        ps_data = extract_pagespeed(sc_url)
-    except Exception as e:
-        print(f"  ⚠️  PageSpeed: {e}")
-        ps_data = {}
+    ps_data = {}
+    if ps_job:
+        print(f"\n⚡ Extrayendo PageSpeed Insights...")
+        try:
+            ps_data = finish_pagespeed(ps_job)
+        except Exception as e:
+            print(f"  ⚠️  PageSpeed: {e}")
 
     # ── 2f. Señales cruzadas: contenido que pierde clics, URL SC×GA4, tráfico desde IA ──
     print(f"\n🔎 Señales SEO (contenido, páginas, IA)...")

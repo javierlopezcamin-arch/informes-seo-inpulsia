@@ -1215,7 +1215,8 @@ def add_pagespeed_slide(prs, ps_data: dict, section: str = "", section_num: str 
         _section_watermark(slide, section_num)
     _slide_title(slide, "SEO Técnico — PageSpeed Insights")
 
-    _narrative(slide, "Puntuaciones de rendimiento, SEO técnico y accesibilidad del sitio web según Google PageSpeed Insights.")
+    _narrative(slide, "Puntuaciones técnicas del sitio web según Google PageSpeed Insights." if ps_data.get("performance", 0) is None else
+               "Puntuaciones de rendimiento, SEO técnico y accesibilidad del sitio web según Google PageSpeed Insights.")
 
     def _score_color(score):
         if score >= 90: return GREEN
@@ -1227,6 +1228,7 @@ def add_pagespeed_slide(prs, ps_data: dict, section: str = "", section_num: str 
         ("SEO", ps_data.get("seo", 0)),
         ("ACCESIBILIDAD", ps_data.get("accessibility", 0)),
     ]
+    scores = [x for x in scores if x[1] is not None]   # nota que Google no ha podido dar
 
     card_w = 2.7
     gap = 0.3
@@ -1265,6 +1267,8 @@ def add_pagespeed_slide(prs, ps_data: dict, section: str = "", section_num: str 
         ("CLS", ps_data.get("cls", "—")),
         ("TBT", ps_data.get("tbt", "—")),
     ]
+    if all(v == "—" for _, v in cwv):
+        return
     tb_cwv = slide.shapes.add_textbox(Inches(0.45), Inches(4.3), Inches(9.1), Inches(0.5))
     tb_cwv.text_frame.word_wrap = True
     p_cwv = tb_cwv.text_frame.paragraphs[0]

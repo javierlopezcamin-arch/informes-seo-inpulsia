@@ -5,7 +5,9 @@ Extractor de PageSpeed Insights — API gratuita (con API key opcional para mayo
 
 import json
 import os
+import threading
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 from datetime import datetime
@@ -14,70 +16,98 @@ from utils import cache_read, cache_write
 API = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
 
 
-def extract_pagespeed(url: str) -> dict:
+MAX_WAIT = 90   # segundos en total desde que se lanza; hay webs que Google no termina nunca de analizar
+# Dos peticiones: si Rendimiento se atasca, SEO y Accesibilidad salen igualmente.
+GROUPS = (("performance",), ("seo", "accessibility"))
+METRICS = {"fcp": "first-contentful-paint", "lcp": "largest-contentful-paint",
+           "cls": "cumulative-layout-shift", "tbt": "total-blocking-time"}
+
+
+def _fetch(url: str, categories: tuple, deadline: float) -> dict:
+    """Respuesta de Lighthouse para esas categorías. Reintenta errores de Google solo si queda tiempo."""
+    params = [("url", url), ("strategy", "mobile")] + [("category", c) for c in categories]
+    api_key = os.getenv("GOOGLE_PAGESPEED_API_KEY", "").strip()
+    if api_key:
+        params.append(("key", api_key))
+    req_url = f"{API}?{urllib.parse.urlencode(params)}"
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req_url, timeout=max(1, deadline - time.monotonic())) as resp:
+                return json.loads(resp.read()).get("lighthouseResult", {})
+        except urllib.error.HTTPError as e:
+            wait = 10 * (attempt + 1) if e.code == 429 else 5
+            retry = attempt < 2 if e.code == 429 else (e.code >= 500 and attempt < 1)
+            if not retry or time.monotonic() + wait >= deadline:
+                raise
+            time.sleep(wait)
+    return {}
+
+
+def start_pagespeed(url: str, max_wait: float = MAX_WAIT) -> dict:
+    """Lanza el análisis en segundo plano; se recoge con finish_pagespeed()."""
     if url.startswith("sc-domain:"):   # propiedad de dominio de Search Console: PageSpeed necesita una URL
         url = "https://" + url[len("sc-domain:"):].strip("/")
     cache_key = f"pagespeed_{url.replace('/', '_').replace(':', '')}_{datetime.now().strftime('%Y_%m')}"
-    cached = cache_read(cache_key)
-    if cached:
-        print(f"  ✅ PageSpeed: datos en caché")
-        return cached
+    job = {"url": url, "cache_key": cache_key, "deadline": time.monotonic() + max_wait,
+           "parts": {}, "errors": {}, "threads": []}
+    # Un resultado incompleto se reutiliza solo 24 h, para no esperar de nuevo al regenerar el informe
+    job["cached"] = cache_read(cache_key) or cache_read(cache_key + "_parcial", ttl_hours=24)
+    if job["cached"]:
+        return job
 
-    print(f"  🔍 PageSpeed: analizando {url}...")
-    params = f"url={urllib.parse.quote(url, safe='')}&category=performance&category=seo&category=accessibility&strategy=mobile"
-
-    api_key = os.getenv("GOOGLE_PAGESPEED_API_KEY", "").strip()
-    if api_key:
-        params += f"&key={api_key}"
-
-    req_url = f"{API}?{params}"
-
-    data = None
-    for attempt in range(3):
+    def _run(categories):
         try:
-            req = urllib.request.Request(req_url)
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = json.loads(resp.read())
-            break
-        except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < 2:
-                wait = 10 * (attempt + 1)
-                print(f"  ⏳ PageSpeed: rate limit, reintentando en {wait}s...")
-                time.sleep(wait)
-                continue
-            if e.code >= 500 and attempt < 1:   # fallo puntual de Google
-                print(f"  ⏳ PageSpeed: error {e.code} de Google, reintentando...")
-                time.sleep(5)
-                continue
-            print(f"  ⚠️  PageSpeed: error HTTP {e.code}")
-            if not api_key:
-                print(f"  💡 Consejo: añade GOOGLE_PAGESPEED_API_KEY en .env para mayor cuota (gratis en console.cloud.google.com)")
-            return {}
+            job["parts"][categories] = _fetch(url, categories, job["deadline"])
         except Exception as e:
-            if "timed out" in str(e).lower() and attempt < 1:   # webs lentas: Google tarda en analizarlas
-                print(f"  ⏳ PageSpeed: Google tarda en responder, reintentando...")
-                continue
-            print(f"  ⚠️  PageSpeed: error — {e}")
-            return {}
+            job["errors"][categories] = e
 
-    if not data:
+    for categories in GROUPS:
+        t = threading.Thread(target=_run, args=(categories,), daemon=True)   # daemon: no retiene el proceso
+        t.start()
+        job["threads"].append(t)
+    return job
+
+
+def finish_pagespeed(job: dict) -> dict:
+    """Espera como mucho hasta el límite. Las notas que Google no da quedan en None; {} si no hay ninguna."""
+    if job["cached"]:
+        print("  ✅ PageSpeed: datos en caché")
+        return job["cached"]
+    left = job["deadline"] - time.monotonic()
+    if left > 0 and any(t.is_alive() for t in job["threads"]):
+        print(f"  🔍 PageSpeed: esperando a Google para {job['url']} (máximo {left:.0f} s)...")
+    for t in job["threads"]:
+        t.join(max(0, job["deadline"] - time.monotonic()))
+
+    cats, audits = {}, {}
+    for categories in GROUPS:
+        part = job["parts"].get(categories)
+        if part is None:
+            e = job["errors"].get(categories)
+            code = getattr(e, "code", None)
+            timed_out = e is None or "timed out" in str(e).lower()
+            why = f"error HTTP {code}" if code else "Google no ha terminado a tiempo" if timed_out else str(e)
+            print(f"  ⚠️  PageSpeed ({' y '.join(categories)}): {why}; el informe sigue sin ese dato")
+            if code == 429 and not os.getenv("GOOGLE_PAGESPEED_API_KEY", "").strip():
+                print("  💡 Consejo: añade GOOGLE_PAGESPEED_API_KEY en .env para mayor cuota (gratis en console.cloud.google.com)")
+            continue
+        cats.update(part.get("categories", {}))
+        if "performance" in categories:
+            audits = part.get("audits", {})
+
+    result = {}
+    for c in ("performance", "seo", "accessibility"):
+        score = cats.get(c, {}).get("score")
+        result[c] = None if score is None else round(score * 100)
+    scores = [result[c] for c in ("performance", "seo", "accessibility")]
+    if all(v is None for v in scores):
         return {}
+    for k, audit in METRICS.items():
+        result[k] = audits.get(audit, {}).get("displayValue", "—")
 
-    cats = data.get("lighthouseResult", {}).get("categories", {})
-    audits = data.get("lighthouseResult", {}).get("audits", {})
-
-    result = {
-        "performance": int((cats.get("performance", {}).get("score") or 0) * 100),
-        "seo": int((cats.get("seo", {}).get("score") or 0) * 100),
-        "accessibility": int((cats.get("accessibility", {}).get("score") or 0) * 100),
-        "fcp": audits.get("first-contentful-paint", {}).get("displayValue", "—"),
-        "lcp": audits.get("largest-contentful-paint", {}).get("displayValue", "—"),
-        "cls": audits.get("cumulative-layout-shift", {}).get("displayValue", "—"),
-        "tbt": audits.get("total-blocking-time", {}).get("displayValue", "—"),
-    }
-
-    cache_write(cache_key, result)
-    print(f"  ✅ PageSpeed: Performance={result['performance']}, SEO={result['seo']}, Accessibility={result['accessibility']}")
+    cache_write(job["cache_key"] + ("_parcial" if None in scores else ""), result)
+    print("  ✅ PageSpeed: " + ", ".join(
+        f"{n}={'sin dato' if v is None else v}" for n, v in zip(("Performance", "SEO", "Accessibility"), scores)))
     return result
 
 

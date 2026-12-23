@@ -556,7 +556,8 @@ def add_pagespeed(prs, ps_data, section):
     s = _slide(prs)
     _decor(s)
     _header(s, "salud técnica del sitio", "SEO TÉCNICO", section)
-    _narrative(s, "Rendimiento, SEO técnico y accesibilidad según Google PageSpeed Insights.")
+    _narrative(s, "Puntuaciones técnicas del sitio según Google PageSpeed Insights." if ps_data.get("performance", 0) is None else
+               "Rendimiento, SEO técnico y accesibilidad según Google PageSpeed Insights.")
 
     def _score_color(score):
         if score >= 90: return GREEN
@@ -566,6 +567,7 @@ def add_pagespeed(prs, ps_data, section):
     scores = [("PERFORMANCE", ps_data.get("performance", 0)),
               ("SEO", ps_data.get("seo", 0)),
               ("ACCESIBILIDAD", ps_data.get("accessibility", 0))]
+    scores = [x for x in scores if x[1] is not None]   # nota que Google no ha podido dar
     card_w, gap = 2.6, 0.3
     start_x = (10 - len(scores) * card_w - (len(scores) - 1) * gap) / 2 - 0.2
 
@@ -580,6 +582,8 @@ def add_pagespeed(prs, ps_data, section):
 
     cwv = [("FCP", ps_data.get("fcp", "—")), ("LCP", ps_data.get("lcp", "—")),
            ("CLS", ps_data.get("cls", "—")), ("TBT", ps_data.get("tbt", "—"))]
+    if all(v == "—" for _, v in cwv):
+        return
     _text(s, 0.6, 4.45, 8.7, 0.4,
           "Core Web Vitals:   " + "    ·    ".join(f"{k}: {fmt_text_num(v)}" for k, v in cwv),
           size=12, color=NAVY, font=F_BODY_SB)

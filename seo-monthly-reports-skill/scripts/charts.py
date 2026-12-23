@@ -269,20 +269,6 @@ def trend_line_6m(historical: list) -> str | None:
     return _save(fig)
 
 
-def metric_bars(data: dict, color: str = G_BLUE) -> str | None:
-    """Barras verticales simples con data labels (fallback del chart nativo)."""
-    if not HAS_MPL or not data:
-        return None
-    fig, ax = plt.subplots(figsize=(10.2, 3.7))
-    _base_ax(ax)
-    bars = ax.bar(list(data.keys()), list(data.values()), color=color, width=0.5)
-    ax.bar_label(bars, padding=4, fontsize=14, fontweight="bold", color="#202124", fmt=fmt_int)
-    ax.yaxis.set_visible(False)
-    ax.grid(False)
-    ax.tick_params(labelsize=14)
-    return _save(fig)
-
-
 def dominance_bars(series: list) -> str | None:
     """Búsquedas en el top 3 (lima) y en el top 10 (azul) mes a mes."""
     while series and not series[0].get('top10'):

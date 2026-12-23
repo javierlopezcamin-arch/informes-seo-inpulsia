@@ -5,6 +5,7 @@ Usa Service Account para autenticación
 """
 
 import os
+from functools import lru_cache
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from google.oauth2.service_account import Credentials
@@ -16,14 +17,16 @@ load_dotenv()
 SCOPES = ['https://www.googleapis.com/auth/webmasters.readonly']
 
 
+@lru_cache(maxsize=2)
+def _credentials(path: str) -> Credentials:
+    return Credentials.from_service_account_file(path, scopes=SCOPES)
+
+
 class SearchConsoleExtractor:
-    """Extrae datos de Google Search Console"""
+    """Extrae datos de Google Search Console. Uno por hilo: su conexión no se puede compartir."""
 
     def __init__(self, credentials_path: str, site_url: str):
-        self.credentials = Credentials.from_service_account_file(
-            credentials_path, scopes=SCOPES
-        )
-        self.service = build('webmasters', 'v3', credentials=self.credentials)
+        self.service = build('webmasters', 'v3', credentials=_credentials(credentials_path), cache_discovery=False)
         self.site_url = site_url
 
     def _date_range(self, month: int, year: int) -> tuple:
@@ -43,7 +46,7 @@ class SearchConsoleExtractor:
         response = self.service.searchanalytics().query(
             siteUrl=self.site_url,
             body={'startDate': start_date, 'endDate': end_date}
-        ).execute()
+        ).execute(num_retries=2)
 
         data = {'impressions': 0, 'clicks': 0, 'ctr': 0.0, 'position': 0.0}
         if response.get('rows'):
@@ -66,7 +69,7 @@ class SearchConsoleExtractor:
                 'startDate': start_date, 'endDate': end_date,
                 'dimensions': ['query'], 'rowLimit': limit,
             }
-        ).execute()
+        ).execute(num_retries=2)
 
         keywords = []
         for row in response.get('rows', []):
@@ -91,7 +94,7 @@ class SearchConsoleExtractor:
                 'startDate': start_date, 'endDate': end_date,
                 'dimensions': ['page'], 'rowLimit': limit,
             }
-        ).execute()
+        ).execute(num_retries=2)
 
         pages = []
         for row in response.get('rows', []):
@@ -116,7 +119,7 @@ class SearchConsoleExtractor:
                 'dimensions': ['date'],
                 'rowLimit': 31,
             }
-        ).execute()
+        ).execute(num_retries=2)
 
         daily_data = []
         for row in response.get('rows', []):
@@ -143,7 +146,7 @@ class SearchConsoleExtractor:
                 'startDate': start_date, 'endDate': end_date,
                 'dimensions': ['device'],
             }
-        ).execute()
+        ).execute(num_retries=2)
 
         devices = []
         for row in response.get('rows', []):
@@ -200,7 +203,7 @@ def extract_sc_queries(site_url: str, month: int, year: int) -> dict:
     def q(dims, limit):
         return ext.service.searchanalytics().query(siteUrl=site_url, body={
             'startDate': start, 'endDate': end, 'dimensions': dims, 'rowLimit': limit,
-        }).execute().get('rows', [])
+        }).execute(num_retries=2).get('rows', [])
 
     def row(r):
         return {'impressions': int(r.get('impressions', 0)), 'clicks': int(r.get('clicks', 0)),

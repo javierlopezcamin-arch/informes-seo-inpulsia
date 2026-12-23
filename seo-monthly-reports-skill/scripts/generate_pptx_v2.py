@@ -22,7 +22,7 @@ from generate_pptx import _get_logo, _get_client_logo, convert_to_pdf, _CACHE_DI
 from generate_pptx import ROW_H, ROW_H_MIN, _rows_fit, _paginate_rows, _paginate_text
 from generate_pptx import (NARR_SIZE, SHORT_ROWS, TABLE_FONT, TABLE_HEAD_FONT, _narr_bottom, _clip,
                            _short_table, _table_font, _text_lines)
-from generate_pptx import _positive_delta, _ai_slide_data, _decay_slide_data, _conv_slide_data, _dominance_rows, _targets_rows, _crux_rows
+from generate_pptx import _positive_delta, _ai_slide_data, _conv_slide_data, _dominance_rows, _targets_rows, _crux_rows
 
 try:
     import charts as gcharts
@@ -31,7 +31,6 @@ except ImportError:
 
 # ── Paleta INPULSIA 2 ────────────────────────────────────────
 NAVY   = RGBColor(0x1E, 0x1E, 0x6E)
-NAVY_D = RGBColor(0x15, 0x15, 0x50)
 LIME   = RGBColor(0xC8, 0xFF, 0x00)
 CORAL  = RGBColor(0xFF, 0x70, 0x43)
 WHITE  = RGBColor(0xFF, 0xFF, 0xFF)

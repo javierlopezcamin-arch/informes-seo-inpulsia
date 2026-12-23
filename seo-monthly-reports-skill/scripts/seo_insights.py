@@ -57,7 +57,7 @@ def _sc_pages(site_url: str, start: str, end: str, limit: int = 1000) -> list:
     ext = SearchConsoleExtractor(_creds(), site_url)
     rows = ext.service.searchanalytics().query(siteUrl=site_url, body={
         'startDate': start, 'endDate': end, 'dimensions': ['page'], 'rowLimit': limit,
-    }).execute().get('rows', [])
+    }).execute(num_retries=2).get('rows', [])
     return [{'page': r['keys'][0], 'clicks': int(r.get('clicks', 0)),
              'impressions': int(r.get('impressions', 0)),
              'position': round(float(r.get('position', 0)), 1)} for r in rows]
@@ -134,7 +134,7 @@ def _ga4_rows(property_id: str, month: int, year: int, dimension: str, channel: 
     return [{'key': r.dimension_values[0].value, 'sessions': int(r.metric_values[0].value),
              'key_events': round(float(r.metric_values[1].value), 1),
              'engagement': round(float(r.metric_values[2].value) * 100, 1)}
-            for r in ext.client.run_report(req).rows]
+            for r in ext.run_report(req).rows]
 
 
 def ai_traffic(property_id: str, month: int, year: int) -> dict:

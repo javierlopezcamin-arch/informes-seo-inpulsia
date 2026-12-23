@@ -11,7 +11,6 @@ Uso:
 import os
 import sys
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from dotenv import load_dotenv
 
@@ -27,11 +26,13 @@ if _creds and not os.path.isabs(_creds):
 
 # Importar módulos del proyecto
 sys.path.insert(0, os.path.join(_BASE_DIR, 'scripts'))
-from extract_ga4 import extract_ga4_data
-from extract_search_console import extract_search_console_data
-from extract_pagespeed import start_pagespeed, finish_pagespeed, extract_crux
+from extract_ga4 import extract_ga4_data, extract_paid_landings
+from extract_search_console import extract_search_console_data, extract_sc_queries
+from extract_pagespeed import start_pagespeed, wait_pagespeed, finish_pagespeed, extract_crux
 from extract_keywords import extract_keyword_tracking, target_keywords_for
 from extract_rankmath import extract_rankmath, rankmath_configured
+from extract_wp_content import extract_wp_content, site_base
+from check_tracking import check_tracking
 from extract_google_ads import extract_google_ads_data, customer_id_for, credentials_configured, friendly_error, ads_enabled_for
 from analyze import analyze_seo_data
 from seo_insights import build_insights
@@ -40,7 +41,8 @@ from generate_pptx import generate_pptx, convert_to_pdf
 from generate_pptx_v2 import generate_pptx_v2
 from generate_propuestas import generate_propuestas, web_enabled_for
 from upload_drive import upload_report, upload_internal_doc
-from utils import MESES, prev_month
+from tareas import Tareas
+from utils import MESES, prev_month, clean_cache
 import copy
 
 
@@ -137,17 +139,61 @@ def main():
     # PageSpeed es lo más lento: se lanza ya y se recoge en el paso 2e
     ps_job = start_pagespeed(sc_url) if not wanted or 'pagespeed' in wanted else None
 
+    # La marca del cliente (ADS_EN_INFORME_<CLIENTE>) activa Ads + archivo de propuestas.
+    marked = ads_enabled_for(client)
+    if marked:
+        wanted.add('ads')
+    ads_id = customer_id_for(client) if 'ads' in wanted else ''
+    ads_ready = bool(ads_id) and credentials_configured()
+    web_on = web_enabled_for(client) or marked  # con Ads marcado también se genera el archivo de diseño web
+    props_on = web_on and not args.no_propuestas
+
+    # Todo lo que no depende de otra cosa se lanza ya y se recoge en su paso. Lo que consulta la web del
+    # cliente (Rank Math, contenido, etiquetas) espera a que PageSpeed acabe de medirla.
+    pm, py = prev_month(month, year)
+    months = [(month, year)]
+    while len(months) < 6:
+        months.append(prev_month(*months[-1]))
+    tareas = Tareas()
+
+    def tras_pagespeed(fn, *a):
+        wait_pagespeed(ps_job)
+        return fn(*a)
+
+    for mh in months:
+        tareas.lanzar(('ga4', *mh), extract_ga4_data, ga4_id, *mh)
+        tareas.lanzar(('sc', *mh), extract_search_console_data, sc_url, *mh)
+    if ads_ready:
+        tareas.lanzar('ads', extract_google_ads_data, ads_id, month, year)
+        tareas.lanzar('ads_prev', extract_google_ads_data, ads_id, pm, py)
+    tareas.lanzar('senales', build_insights, ga4_id, sc_url, month, year)
+    tareas.lanzar('crux', extract_crux, sc_url)
+
+    def _keywords():
+        targets = target_keywords_for(client)
+        return targets, extract_keyword_tracking(sc_url, month, year, targets)
+
+    if rankmath_configured(client):
+        tareas.lanzar('keywords', tras_pagespeed, _keywords)
+        tareas.lanzar('rankmath', tras_pagespeed, extract_rankmath, client, month, year)
+    else:
+        tareas.lanzar('keywords', _keywords)
+    if props_on:
+        tareas.lanzar('scq', extract_sc_queries, sc_url, month, year)
+        tareas.lanzar('paid', extract_paid_landings, ga4_id, month, year)
+        tareas.lanzar('wp', tras_pagespeed, extract_wp_content, sc_url)
+
     failed = []
     print(f"\n📊 Extrayendo datos de Google Analytics 4...")
     try:
-        ga4_data = extract_ga4_data(ga4_id, month, year)
+        ga4_data = tareas.recoger(('ga4', month, year))
     except Exception as e:
         print(f"  ❌ Error GA4: {e}")
         ga4_data, failed = {}, failed + ["GA4"]
 
     print(f"\n🔍 Extrayendo datos de Search Console...")
     try:
-        sc_data = extract_search_console_data(sc_url, month, year)
+        sc_data = tareas.recoger(('sc', month, year))
     except Exception as e:
         print(f"  ❌ Error Search Console: {e}")
         sc_data, failed = {}, failed + ["Search Console"]
@@ -179,41 +225,35 @@ def main():
         sc_data.setdefault('daily_performance', [])
 
     # ── 2b. Extraer mes anterior (comparación MoM) ──────────
-    pm, py = prev_month(month, year)
     print(f"\n📈 Extrayendo mes anterior ({MESES.get(pm, pm)} {py}) para comparar...")
     try:
-        ga4_prev = extract_ga4_data(ga4_id, pm, py)
+        ga4_prev = tareas.recoger(('ga4', pm, py))
     except Exception as e:
         print(f"  ⚠️  GA4 mes anterior: {type(e).__name__}: {str(e)[:120]} — el informe sale sin comparativa de tráfico")
         ga4_prev = {}
     try:
-        sc_prev = extract_search_console_data(sc_url, pm, py)
+        sc_prev = tareas.recoger(('sc', pm, py))
     except Exception as e:
         print(f"  ⚠️  Search Console mes anterior: {type(e).__name__}: {str(e)[:120]} — el informe sale sin comparativa de búsqueda")
         sc_prev = {}
 
     # ── 2b'. Google Ads (opcional; un fallo no cancela el informe) ──
-    # La marca del cliente (ADS_EN_INFORME_<CLIENTE>) activa Ads + archivo de propuestas.
-    marked = ads_enabled_for(client)
-    if marked:
-        wanted.add('ads')
     ads_data, ads_prev, ads_error = {}, {}, ""
     if 'ads' in wanted:
-        ads_id = customer_id_for(client)
         if not ads_id:
             print("\n📣 Google Ads: este cliente no tiene Customer ID; se omite la sección")
-        elif not credentials_configured():
+        elif not ads_ready:
             ads_error = "No disponible: faltan credenciales de Google Ads en el .env"
             print("\n📣 Google Ads: faltan credenciales en el .env; se omite la sección")
         else:
             print("\n📣 Extrayendo Google Ads...")
             try:
-                ads_data = extract_google_ads_data(ads_id, month, year)
+                ads_data = tareas.recoger('ads')
                 if not ads_data.get('impressions'):
                     print("  ℹ️  Google Ads: sin actividad este mes; se omite la sección")
                 else:
                     try:
-                        ads_prev = extract_google_ads_data(ads_id, pm, py)
+                        ads_prev = tareas.recoger('ads_prev')
                     except Exception as e:
                         print(f"  ⚠️  Google Ads mes anterior: {friendly_error(e)} — sin comparativa de Ads")
                         ads_prev = {}
@@ -221,6 +261,10 @@ def main():
                 ads_data = {}
                 ads_error = f"No disponible: {friendly_error(e)}"
                 print(f"  ⚠️  Google Ads: {friendly_error(e)} — el informe se genera sin esa sección")
+
+    if props_on:   # las etiquetas se miran también en las landings de los anuncios
+        tareas.lanzar('tracking', tras_pagespeed, check_tracking, site_base(sc_url),
+                      [u['url'] for u in ads_data.get('final_urls', [])])
 
     # Copia de los datos reales para el archivo interno (el boost solo afecta al informe del cliente)
     real_ga4, real_sc = copy.deepcopy(ga4_data), copy.deepcopy(sc_data)
@@ -256,20 +300,12 @@ def main():
             kw['impressions'] = int(kw['impressions'] * boost)
             kw['clicks'] = int(kw['clicks'] * boost)
 
-    # ── 2d. Histórico 6 meses (en paralelo) ────────────────
+    # ── 2d. Histórico 6 meses (con los datos reales, sin el ajuste) ──
     print(f"\n📈 Extrayendo histórico (6 meses)...")
-    months = []
-    hm, hy = month, year
-    for _ in range(6):
-        months.append((hm, hy))
-        hm, hy = prev_month(hm, hy)
 
-    def _fetch_month(mh):
-        hm, hy = mh
-        h_ga4 = extract_ga4_data(ga4_id, hm, hy)
-        h_sc = extract_search_console_data(sc_url, hm, hy)
-        m_ga4 = (h_ga4 or {}).get('metrics', {})
-        s_sc = (h_sc or {}).get('summary', {})
+    def _history_row(hm, hy):
+        m_ga4 = (real_ga4 if (hm, hy) == (month, year) else tareas.recoger(('ga4', hm, hy)) or {}).get('metrics', {})
+        s_sc = (real_sc if (hm, hy) == (month, year) else tareas.recoger(('sc', hm, hy)) or {}).get('summary', {})
         return {
             'month': hm, 'year': hy,
             'label': f"{MESES.get(hm, hm)[:3]} {hy}",
@@ -279,16 +315,12 @@ def main():
             'clicks': s_sc.get('clicks', 0),
         }
 
-    # 4 workers: cada mes hace ~6 peticiones GA4 en serie, así no se supera
-    # el límite de 10 peticiones concurrentes por propiedad de la API GA4.
     historical = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for mh, fut in [(mh, pool.submit(_fetch_month, mh)) for mh in months]:
-            try:
-                historical.append(fut.result())
-            except Exception as e:
-                print(f"  ⚠️  Histórico {MESES.get(mh[0], mh[0])[:3]} {mh[1]}: {type(e).__name__}: {e}")
-    historical.sort(key=lambda h: (h['year'], h['month']))
+    for hm, hy in reversed(months):
+        try:
+            historical.append(_history_row(hm, hy))
+        except Exception as e:
+            print(f"  ⚠️  Histórico {MESES.get(hm, hm)[:3]} {hy}: {type(e).__name__}: {e}")
     print(f"  ✅ {len(historical)} meses recopilados")
 
     # ── 2e. PageSpeed Insights ──────────────────────────────
@@ -302,28 +334,34 @@ def main():
 
     # ── 2f. Señales cruzadas: contenido que pierde clics, URL SC×GA4, tráfico desde IA ──
     print(f"\n🔎 Señales SEO (contenido, páginas, IA)...")
-    insights = build_insights(ga4_id, sc_url, month, year)
+    insights = tareas.recoger('senales')
     print(f"  ✅ {len((insights.get('decay') or {}).get('pages', []))} páginas pierden clics · "
           f"{(insights.get('ai') or {}).get('sessions', 0)} visitas desde IA")
 
     # ── 2g. Keywords: top 3, páginas en Google y keywords objetivo (6 meses) ──
     print(f"\n🎯 Seguimiento de keywords (top 3 y objetivo)...")
-    targets = target_keywords_for(client)
     try:
-        insights['kw_tracking'] = extract_keyword_tracking(sc_url, month, year, targets)
+        targets, insights['kw_tracking'] = tareas.recoger('keywords')
         cur = (insights['kw_tracking'].get('months') or [{}])[-1]
         print(f"  ✅ {cur.get('top3_count', 0)} búsquedas en el top 3 · {len(targets)} keywords objetivo")
     except Exception as e:
         print(f"  ⚠️  Seguimiento de keywords: {type(e).__name__}: {str(e)[:120]}")
 
     # ── 2h. Velocidad real (CrUX) y Rank Math ──────────────
-    insights['crux'] = extract_crux(sc_url)
+    try:
+        insights['crux'] = tareas.recoger('crux')
+    except Exception as e:
+        print(f"  ⚠️  CrUX: {type(e).__name__}: {str(e)[:120]}")
+        insights['crux'] = {}
     if insights['crux']:
         print(f"  ⚡ CrUX: {len(insights['crux'].get('metrics', {}))} métricas de usuarios reales")
     if rankmath_configured(client):
         print(f"\n🧮 Rank Math (puntuaciones SEO)...")
-        insights['rankmath'] = extract_rankmath(client, month, year)
-        if insights['rankmath']:
+        try:
+            insights['rankmath'] = tareas.recoger('rankmath')
+        except Exception as e:
+            print(f"  ⚠️  Rank Math: {type(e).__name__}: {str(e)[:120]}")
+        if insights.get('rankmath'):
             print(f"  ✅ Rank Math: {insights['rankmath']['now']}")
 
     # ── 3. Analizar ─────────────────────────────────────────
@@ -351,12 +389,11 @@ def main():
 
     # ── 5b. Archivos internos: WEB (WEB_EN_INFORME_<C>) y MARKETING (ADS_EN_INFORME_<C>) ──
     props = {}
-    web_on = web_enabled_for(client) or marked  # con Ads marcado también se genera el archivo de diseño web
-    if (marked or web_on) and not args.no_propuestas:
+    if props_on:
         print(f"\n📝 Generando archivos de propuestas (interno)...")
         try:
             props = generate_propuestas(client, month, year, real_ga4, real_sc, ads_data, ads_error, insights,
-                                        web=web_on, marketing=marked)
+                                        web=web_on, marketing=marked, tareas=tareas)
             for kind, path in props.items():
                 if path:
                     print(f"  ✅ Guardado ({kind}): {path}")
@@ -377,7 +414,11 @@ def main():
                     print(f"  📝 Propuestas {kind} en Drive: {prop_drive}")
 
     # ── 7. Caídas del mes: aviso interno, no sale en el informe ──
-    drops = find_drops(real_ga4, real_sc, ga4_prev, sc_prev, insights, month, year)
+    try:
+        drops = find_drops(real_ga4, real_sc, ga4_prev, sc_prev, insights, month, year)
+    except Exception as e:   # el informe ya está hecho: un fallo aquí no puede darlo por perdido
+        print(f"  ⚠️  Caídas del mes: {type(e).__name__}: {str(e)[:120]}")
+        drops = []
     if drops:
         print("\n👀 Caídas del mes (solo para ti, no salen en el informe):")
         for d in drops:
@@ -398,6 +439,7 @@ def main():
     if drive_url:
         print(f"  ☁️  Drive:    {drive_url}")
     print("=" * 60 + "\n")
+    clean_cache()
 
     return 0
 

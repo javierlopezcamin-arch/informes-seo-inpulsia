@@ -15,9 +15,13 @@ para mostrar la evolución.
 import base64
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from utils import write_json
 
 _BASE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "datos", "rankmath")
 API = "/wp-json/wp-abilities/v1/abilities/{name}/run"
@@ -62,18 +66,32 @@ def _data(resp):
     return resp.get("data") if isinstance(resp, dict) and "data" in resp and "success" in resp else resp
 
 
+_SCORES, _SCORES_LOCK, _SCORES_SECS = {}, threading.Lock(), 300
+
+
+def _scores(client: str, flt: str | None) -> list:
+    """Páginas y posts con su puntuación. Las piden las keywords y la foto del mes: se consulta una vez y,
+    de una en una, para no cargar la web del cliente."""
+    with _SCORES_LOCK:
+        at, posts = _SCORES.get((client.upper(), flt), (0, None))
+        if posts is None or time.monotonic() - at > _SCORES_SECS:
+            posts = _data(_run(client, "rank-math/get-seo-scores",
+                               {"number_of_posts": 100, **({"seo_filter": flt} if flt else {})})) or []
+            _SCORES[(client.upper(), flt)] = (time.monotonic(), posts)
+        return posts
+
+
 def focus_keywords(client: str) -> list:
     """Palabra clave principal de Rank Math de cada página o post (la primera si hay varias),
     sin repetir. Son las keywords objetivo del informe."""
     seen, out = set(), []
     for flt in (None, "great", "good", "bad"):
         try:
-            resp = _data(_run(client, "rank-math/get-seo-scores",
-                              {"number_of_posts": 100, **({"seo_filter": flt} if flt else {})}))
+            resp = _scores(client, flt)
         except Exception as e:
             print(f"  ⚠️  Rank Math (palabras clave): {type(e).__name__}: {str(e)[:120]}")
             break
-        for p in resp or []:
+        for p in resp:
             k = " ".join(((p or {}).get("keyword") or "").split(",")[0].strip().lower().split())
             if k and k not in seen:
                 seen.add(k)
@@ -86,17 +104,20 @@ def _history_path(client: str) -> str:
 
 
 def load_history(client: str) -> dict:
+    path = _history_path(client)
     try:
-        with open(_history_path(client)) as f:
+        with open(path) as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except OSError:
+        return {}
+    except ValueError:   # ilegible: se aparta, para no perder los meses guardados al escribir el nuevo
+        os.replace(path, f"{path}.roto")
+        print(f"  ⚠️  Rank Math: el histórico no se podía leer; apartado como {os.path.basename(path)}.roto")
         return {}
 
 
 def _save_history(client: str, hist: dict):
-    os.makedirs(_BASE, exist_ok=True)
-    with open(_history_path(client), "w") as f:
-        json.dump(hist, f, ensure_ascii=False, indent=1, sort_keys=True)
+    write_json(_history_path(client), hist, ensure_ascii=False, indent=1, sort_keys=True)
 
 
 def extract_rankmath(client: str, month: int, year: int) -> dict:
@@ -121,7 +142,7 @@ def extract_rankmath(client: str, month: int, year: int) -> dict:
     try:
         posts = {}
         for flt in ("great", "good", "bad"):
-            for p in _data(_run(client, "rank-math/get-seo-scores", {"seo_filter": flt, "number_of_posts": 100})) or []:
+            for p in _scores(client, flt):
                 if isinstance(p, dict) and p.get("score") is not None:
                     posts[p.get("post_id")] = p["score"]
         scores = list(posts.values())

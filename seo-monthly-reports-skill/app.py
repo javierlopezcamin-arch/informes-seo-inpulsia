@@ -61,7 +61,7 @@ def main_cmd(client, month, year, *extra):
 
 BATCH_WORKERS = 3   # informes a la vez en una tanda (cada cliente es otra propiedad de GA4)
 # Pasos de main.py que se muestran como estado de cada informe mientras se genera
-_STEP_ICONS = ("🔍", "📊", "📈", "📣", "📐", "⚡", "🔎", "🔬", "📄", "📝", "☁️")
+_STEP_ICONS = ("🔍", "📊", "📈", "📣", "📐", "⚡", "🔎", "🎯", "🧮", "🔬", "📄", "📝", "☁️")
 
 
 def _new_result():
@@ -492,13 +492,6 @@ def get_ads_flag(name):
 def set_ads_flag(name, on):
     """Marca (o desmarca) el cliente para incluir Google Ads + archivo de marketing."""
     _set_flag(name, "ADS_EN_INFORME", on)
-
-def get_web_flag(name):
-    return _get_flag(name, "WEB_EN_INFORME")
-
-def set_web_flag(name, on):
-    """Marca (o desmarca) el cliente para generar el archivo de diseño web (posts, Word)."""
-    _set_flag(name, "WEB_EN_INFORME", on)
 
 def get_env_value(name, var):
     with open(ENV_PATH, "r", encoding="utf-8") as f:

@@ -8,6 +8,7 @@ Consent Mode y tipo de formulario. Si hay GTM, descarga el contenedor público
 """
 
 import re
+import time
 
 import requests
 
@@ -42,8 +43,15 @@ def _ids(text: str) -> dict:
 
 
 def _scan(url: str) -> dict:
-    r = requests.get(url, headers=UA, timeout=TIMEOUT)
-    r.raise_for_status()
+    for attempt in (1, 2):   # algunas webs rechazan una petición suelta si acaban de recibir varias
+        try:
+            r = requests.get(url, headers=UA, timeout=TIMEOUT)
+            r.raise_for_status()
+            break
+        except requests.RequestException:
+            if attempt == 2:
+                raise
+            time.sleep(3)
     text = r.text
     low = text.lower()
     out = _ids(text)
@@ -53,6 +61,11 @@ def _scan(url: str) -> dict:
     out["phone_links"] = len(set(re.findall(r'href=["\']tel:([^"\']+)', text)))
     out["site_kit"] = "google site kit" in low or "googlesitekit" in low
     return out
+
+
+def was_read(t: dict) -> bool:
+    """False si no se pudo leer ninguna página: entonces no se sabe qué hay instalado."""
+    return any("error" not in p for p in ((t or {}).get("pages") or {}).values())
 
 
 def check_tracking(base: str, landing_urls: list = None) -> dict:
@@ -70,7 +83,8 @@ def check_tracking(base: str, landing_urls: list = None) -> dict:
         try:
             s = _scan(u)
         except Exception as e:
-            res["pages"][u] = {"error": f"{type(e).__name__}"}
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            res["pages"][u] = {"error": f"HTTP {code}" if code else type(e).__name__}
             continue
         res["pages"][u] = {"forms": s["forms"], "phone_links": s["phone_links"]}
         for k in ("ga4", "ads", "gtm", "consent_tool", "forms"):
@@ -91,15 +105,15 @@ def check_tracking(base: str, landing_urls: list = None) -> dict:
         except Exception as e:
             print(f"  ℹ️  Medición: no se pudo leer el contenedor {gtm} ({type(e).__name__})")
 
-    ok_pages = [p for p in res["pages"].values() if "error" not in p]
-    if ok_pages:
+    if was_read(res):
         ga4 = sorted(set(res['ga4']) | set(res['gtm_contains']['ga4']))
         ads = sorted(set(res['ads']) | set(res['gtm_contains']['ads']))
         print(f"  ✅ Etiquetas: GA4 {', '.join(ga4) or '—'} · Ads {', '.join(ads) or '—'} · "
               f"GTM {', '.join(res['gtm']) or '—'}")
         cache_write(cache_key, res)
     else:
-        print("  ⚠️  Etiquetas: no se pudo leer la web")
+        why = next((p["error"] for p in res["pages"].values()), "")
+        print(f"  ⚠️  Etiquetas: no se pudo leer la web ({why}); el archivo interno lo indica")
     return res
 
 

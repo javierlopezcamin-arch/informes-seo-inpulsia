@@ -24,7 +24,6 @@ except ImportError:
 # ── Paleta Inpulsia ──────────────────────────────────────────
 NAVY  = RGBColor(0x1C, 0x1F, 0x37)
 NAVY2 = RGBColor(0x23, 0x27, 0x3F)
-NAVY3 = RGBColor(0x14, 0x17, 0x2B)
 LIME  = RGBColor(0xC6, 0xFF, 0x2A)
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 OFFWH = RGBColor(0xF5, 0xF6, 0xFA)
@@ -44,7 +43,7 @@ _LOGO_PATH = os.path.join(_CACHE_DIR, "inpulsia-logo.png")
 # ── Helpers ──────────────────────────────────────────────────
 
 def _fetch(url: str, path: str):
-    if os.path.exists(path):
+    if os.path.exists(path) and os.path.getsize(path):
         return path
     try:
         os.makedirs(_CACHE_DIR, exist_ok=True)
@@ -53,8 +52,13 @@ def _fetch(url: str, path: str):
             headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
         )
         with urllib.request.urlopen(req, timeout=20) as response:
-            with open(path, 'wb') as f:
-                f.write(response.read())
+            data = response.read()
+        if not data:
+            raise ValueError("vacía")
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, 'wb') as f:   # si se corta, que no quede media imagen dada por buena
+            f.write(data)
+        os.replace(tmp, path)
         return path
     except Exception as e:
         print(f"  ⚠️  Imagen no descargada ({url[:80]}): {type(e).__name__} — la diapositiva sale sin ella")
@@ -84,7 +88,7 @@ def _svg_to_png(svg_path: str):
             out_dir = os.path.dirname(png_path) or "."
             subprocess.run(
                 ["qlmanage", "-t", "-s", "800", "-o", out_dir, svg_path],
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
             )
             ql_out = os.path.join(out_dir, os.path.basename(svg_path) + ".png")
             if os.path.exists(ql_out):
@@ -1080,22 +1084,6 @@ def _crux_rows(analysis):
     cx = analysis.get('crux') or {}
     return [[r['label'], r['now'], r['threshold'], "✓ Bueno" if r['good'] else "",
              "▲ Mejora" if r['improved'] else ""] for r in cx.get('rows', [])]
-
-
-def _decay_slide_data(analysis):
-    dec = (analysis.get('seo_insights') or {}).get('decay') or {}
-    pages = dec.get('pages', [])[:6]
-    if not pages:
-        return None
-    from urllib.parse import urlparse
-    def short(u):
-        p = urlparse(u).path or "/"
-        return p if len(p) <= 52 else p[:50] + "…"
-    rows = [[short(p['page']), fmt_int(p['clicks_before']), fmt_int(p['clicks_now']),
-             fmt_pct(p['pct'], 0)] for p in pages]
-    narrative = (f"Páginas que han perdido clics desde Google ({dec.get('window', 'últimos 3 meses')}). "
-                 "Actualizar su contenido suele dar resultados antes que crear páginas nuevas.")
-    return rows, narrative
 
 
 def _conv_slide_data(analysis):

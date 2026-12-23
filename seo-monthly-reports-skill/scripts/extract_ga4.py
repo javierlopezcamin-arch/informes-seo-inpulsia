@@ -5,8 +5,12 @@ Usa Service Account para autenticación
 """
 
 import os
+import threading
+from functools import lru_cache
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
+from google.api_core import exceptions as gexc
+from google.api_core.retry import Retry, if_exception_type
 from google.oauth2.service_account import Credentials
 from utils import cache_read, cache_write, month_ttl_hours
 from google.analytics.data_v1beta import BetaAnalyticsDataClient
@@ -23,15 +27,29 @@ load_dotenv()
 SCOPES = ['https://www.googleapis.com/auth/analytics.readonly']
 
 
+# La API admite 10 peticiones a la vez por propiedad: se deja margen para el panel
+_SLOTS = threading.BoundedSemaphore(8)
+_RETRY = Retry(predicate=if_exception_type(gexc.ServiceUnavailable, gexc.InternalServerError, gexc.ResourceExhausted),
+               initial=1, maximum=8, timeout=40)
+_CLIENT_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=2)
+def _new_client(credentials_path: str) -> BetaAnalyticsDataClient:
+    return BetaAnalyticsDataClient(credentials=Credentials.from_service_account_file(credentials_path, scopes=SCOPES))
+
+
 class GA4Extractor:
     """Extrae datos de Google Analytics 4"""
 
     def __init__(self, credentials_path: str, property_id: str):
-        self.credentials = Credentials.from_service_account_file(
-            credentials_path, scopes=SCOPES
-        )
-        self.client = BetaAnalyticsDataClient(credentials=self.credentials)
+        with _CLIENT_LOCK:   # la conexión se comparte: abrir una por mes repetía el acceso cada vez
+            self.client = _new_client(credentials_path)
         self.property_id = property_id
+
+    def run_report(self, request):
+        with _SLOTS:
+            return self.client.run_report(request, retry=_RETRY, timeout=60)
 
     def _date_range(self, month: int, year: int) -> tuple:
         """Calcula start_date y end_date para un mes"""
@@ -62,7 +80,7 @@ class GA4Extractor:
             ],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         data = {
             'active_users': 0, 'total_users': 0, 'sessions': 0,
@@ -96,7 +114,7 @@ class GA4Extractor:
             order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name="screenPageViews"), desc=True)],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         pages = []
         for row in response.rows:
@@ -121,7 +139,7 @@ class GA4Extractor:
             order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name="sessions"), desc=True)],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         channels = []
         for row in response.rows:
@@ -149,7 +167,7 @@ class GA4Extractor:
             order_bys=[OrderBy(dimension=OrderBy.DimensionOrderBy(dimension_name="date"))],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         daily = []
         for row in response.rows:
@@ -175,7 +193,7 @@ class GA4Extractor:
             order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name="totalUsers"), desc=True)],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         countries = []
         for row in response.rows:
@@ -198,7 +216,7 @@ class GA4Extractor:
             date_ranges=[DateRange(start_date=start_date, end_date=end_date)],
         )
 
-        response = self.client.run_report(request)
+        response = self.run_report(request)
 
         devices = {}
         for row in response.rows:
@@ -273,7 +291,7 @@ def extract_paid_landings(property_id: str, month: int, year: int) -> list:
         'sessions': int(r.metric_values[0].value),
         'bounce_rate': round(float(r.metric_values[1].value) * 100, 1),
         'key_events': round(float(r.metric_values[2].value), 1),
-    } for r in ext.client.run_report(request).rows]
+    } for r in ext.run_report(request).rows]
     cache_write(cache_key, {'rows': rows})
     return rows
 

@@ -24,6 +24,7 @@ import time
 import unicodedata
 
 from utils import MESES, get_output_dir, cache_read, cache_write, gemini_usage, GEMINI_DAILY_LIMIT, gemini_bump, gemini_mark_exhausted
+from check_tracking import was_read
 from seo_posts import brief_issues, check_url, url_ok, norm
 
 AI_TIMEOUT_MS = 90_000
@@ -47,6 +48,10 @@ STATE_TEXT = {
     "sin_datos": "acciones configuradas pero sin ninguna conversión en 90 días",
     "sin_conversiones_mes": "0 este mes (sí hubo en los 90 días anteriores)",
 }
+
+
+NOT_READ = ("No se ha podido leer la web este mes, así que no se sabe qué hay instalado: "
+            "compruébalo con Tag Assistant antes de proponer nada sobre etiquetas, formularios o teléfonos.")
 
 
 # ── Texto ──────────────────────────────────────────────────────
@@ -363,7 +368,9 @@ def _conversion_section(ads: dict, tracking: dict, paid: list, sig: dict) -> str
     if acts:
         lines.append("**Acciones activas en Ads:** " + "; ".join(
             f"{a['name']} ({a['category'].lower()}{', principal' if a['primary'] else ''})" for a in acts[:8]) + ".")
-    lines += ["", "**Instalado en la web** (lectura del HTML y del contenedor GTM):",
+    read = was_read(t)
+    lines += ["", f"**Instalado en la web:** {NOT_READ}"] if not read else [
+              "", "**Instalado en la web** (lectura del HTML y del contenedor GTM):",
               f"- GA4: {', '.join(ga4) or ('no visible en el HTML; Site Kit activo, probablemente lo carga él' if t.get('site_kit') else 'no detectado')}",
               f"- Etiqueta de Google Ads: {', '.join(aw) or 'no detectada'}",
               f"- Google Tag Manager: {', '.join(t.get('gtm', [])) or 'no'}",
@@ -376,7 +383,9 @@ def _conversion_section(ads: dict, tracking: dict, paid: list, sig: dict) -> str
         lines.append(f"- GA4, tráfico de Paid Search: {sum(p['sessions'] for p in paid)} sesiones y {ke:g} eventos clave")
 
     steps = []
-    if not aw:
+    if not read:
+        steps.append("Comprobar qué etiquetas hay instaladas y dónde está el formulario de contacto.")
+    elif not aw:
         steps.append("Instalar la etiqueta de Google Ads " + ("en GTM (ya existe contenedor)." if t.get("gtm") else "(Site Kit o GTM)."))
     if state == "sin_configurar":
         steps.append("Crear la acción de conversión principal en Ads (Objetivos → Conversiones): «Envío de formulario de contacto» "
@@ -388,13 +397,13 @@ def _conversion_section(ads: dict, tracking: dict, paid: list, sig: dict) -> str
         steps.append("Contact Form 7: disparar la conversión con el evento `wpcf7mailsent` (activador de evento personalizado en GTM).")
     elif t.get("forms"):
         steps.append(f"Formulario {t['forms'][0]}: disparar la conversión en el envío correcto, no en el clic del botón.")
-    else:
+    elif read:
         steps.append("Localizar el formulario de contacto/presupuesto (no está en la home ni en la landing de Ads) y medir su envío.")
     if t.get("phone_links"):
         steps.append("Medir los clics en el teléfono (activador de clic en enlaces `tel:`) como conversión secundaria y revisar la extensión de llamada.")
     if paid and sum(p["key_events"] for p in paid) == 0:
         steps.append("En GA4, marcar `generate_lead` (o el evento del formulario) como evento clave, vincular GA4 con Ads e importarlo.")
-    if not t.get("consent_mode"):
+    if read and not t.get("consent_mode"):
         steps.append("Activar Consent Mode v2 (en la UE, sin él Ads deja de medir y de usar remarketing).")
     if sig["conv_bidding"]:
         names = ", ".join(c["name"] for c in sig["conv_bidding"][:3])
@@ -642,6 +651,8 @@ def _tracking_lines(t: dict, paid: list) -> list:
            f"- Cookies / Consent Mode: {', '.join(t.get('consent_tool', [])) or 'sin gestor detectado'} · "
            f"Consent Mode {'detectado' if t.get('consent_mode') else 'no detectado'}",
            f"- Formularios: {', '.join(t.get('forms', [])) or 'no detectados en la home ni en la landing'} · enlaces de teléfono: {t.get('phone_links', 0)}"]
+    if not was_read(t):
+        out = [f"- {NOT_READ}"]
     if paid:
         out.append(f"- GA4, tráfico de Paid Search: {sum(p['sessions'] for p in paid)} sesiones y {sum(p['key_events'] for p in paid):g} eventos clave")
     return out
@@ -839,7 +850,7 @@ def build_marketing_markdown(d: dict) -> str:
         orders.append(("Redirigir el envío del formulario a una página de «gracias»", "formulario de contacto",
                        "permite medir la conversión sin depender del evento del formulario",
                        "la página /gracias/ existe, no está indexada y se alcanza solo tras enviar el formulario"))
-    if ads and ads.get("impressions") and not (tracking or {}).get("phone_links"):
+    if ads and ads.get("impressions") and was_read(tracking) and not tracking.get("phone_links"):
         orders.append(("Añadir teléfono o WhatsApp con enlace visible", (ads.get("final_urls") or [{"url": "landing de Ads"}])[0]["url"],
                        "no hay enlaces de teléfono en la web: se pierden llamadas medibles",
                        "enlace `tel:` o de WhatsApp visible sin hacer scroll en móvil"))
@@ -870,8 +881,9 @@ def _pending_orders(folder: str, cu: str) -> str:
 
 def generate_propuestas(client: str, month: int, year: int, ga4_data: dict, sc_data: dict,
                         ads_data: dict, ads_error: str = "", insights: dict = None,
-                        web: bool = True, marketing: bool = True) -> dict:
-    """Genera los .md en OUTPUT_DIR/internos/ y devuelve {'web': ruta|None, 'marketing': ruta|None}."""
+                        web: bool = True, marketing: bool = True, tareas=None) -> dict:
+    """Genera los .md en OUTPUT_DIR/internos/ y devuelve {'web': ruta|None, 'marketing': ruta|None}.
+    tareas: extracciones ya en marcha ('scq', 'paid', 'wp', 'tracking'); las que falten se hacen aquí."""
     from extract_wp_content import extract_wp_content, site_base
     from check_tracking import check_tracking
     from extract_trends import extract_trends
@@ -885,17 +897,17 @@ def generate_propuestas(client: str, month: int, year: int, ga4_data: dict, sc_d
     base = site_base(sc_url) if sc_url else ""
     ads = ads_data or {}
 
-    def opt(label, fn, default):
+    def opt(label, fn, default, tarea=""):
         try:
-            return fn()
+            return tareas.recoger(tarea) if tareas and tarea in tareas else fn()
         except Exception as e:
             print(f"  ⚠️  Propuestas ({label}): {type(e).__name__}: {str(e)[:120]}")
             return default
 
-    scq = opt("Search Console", lambda: extract_sc_queries(sc_url, month, year), {})
-    paid = opt("GA4 Paid Search", lambda: extract_paid_landings(ga4_id, month, year), [])
-    wp = opt("contenido web", lambda: extract_wp_content(sc_url), {})
-    tracking = opt("etiquetas", lambda: check_tracking(base, [u["url"] for u in ads.get("final_urls", [])]), {})
+    scq = opt("Search Console", lambda: extract_sc_queries(sc_url, month, year), {}, "scq")
+    paid = opt("GA4 Paid Search", lambda: extract_paid_landings(ga4_id, month, year), [], "paid")
+    wp = opt("contenido web", lambda: extract_wp_content(sc_url), {}, "wp")
+    tracking = opt("etiquetas", lambda: check_tracking(base, [u["url"] for u in ads.get("final_urls", [])]), {}, "tracking")
 
     seeds = [q["query"] for q in sorted(scq.get("queries", []), key=lambda q: -q["impressions"])
              if not _is_brand(q["query"], _brand_tokens(client))][:3]

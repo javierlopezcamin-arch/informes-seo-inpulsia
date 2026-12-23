@@ -10,9 +10,12 @@ Respaldo: domain-wide delegation con Service Account si GOOGLE_DRIVE_DELEGATE
 está definido en .env (solo para cuentas Google Workspace).
 """
 
+import json
 import os
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+
+from utils import write_json
 
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
@@ -46,8 +49,7 @@ def _user_creds():
 
 
 def _save_token(creds):
-    with open(TOKEN_PATH, "w") as f:
-        f.write(creds.to_json())
+    write_json(TOKEN_PATH, json.loads(creds.to_json()), mode=0o600)   # da acceso a Drive: solo para el usuario
 
 
 def authorize() -> bool:

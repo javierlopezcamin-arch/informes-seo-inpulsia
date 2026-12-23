@@ -10,6 +10,7 @@ Seguimiento de keywords en Search Console, mes a mes (6 meses):
 import hashlib
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from utils import cache_read, cache_write, month_ttl_hours, prev_month, MESES
 
 TOP3_MIN_IMPRESSIONS = 5   # sin ruido: una búsqueda con 1 impresión en posición 2 no es «dominar»
@@ -33,17 +34,19 @@ def target_keywords_for(client: str) -> list:
     return out[:60]
 
 
-def _month(ext, site_url: str, month: int, year: int, targets: list) -> dict:
+def _month(creds: str, site_url: str, month: int, year: int, targets: list) -> dict:
+    from extract_search_console import SearchConsoleExtractor
     key = (f"kwtrack_{hashlib.md5(site_url.encode()).hexdigest()[:8]}_{year}_{month:02d}_"
            f"{hashlib.md5('|'.join(targets).encode()).hexdigest()[:6]}_v2")
     cached = cache_read(key, month_ttl_hours(month, year))
     if cached:
         return cached
+    ext = SearchConsoleExtractor(creds, site_url)
     start, end = ext._date_range(month, year)
 
     def q(body):
         body = {'startDate': start, 'endDate': end, **body}
-        return ext.service.searchanalytics().query(siteUrl=site_url, body=body).execute().get('rows', [])
+        return ext.service.searchanalytics().query(siteUrl=site_url, body=body).execute(num_retries=2).get('rows', [])
 
     queries = q({'dimensions': ['query'], 'rowLimit': ROWS})
     top3 = sorted(({'query': r['keys'][0], 'position': round(r['position'], 1),
@@ -79,15 +82,13 @@ def _month(ext, site_url: str, month: int, year: int, targets: list) -> dict:
 
 def extract_keyword_tracking(site_url: str, month: int, year: int, targets: list = None, months: int = 6) -> dict:
     """Devuelve {'months': [del más antiguo al actual], 'targets': [...]}; {} si falla."""
-    from extract_search_console import SearchConsoleExtractor
     creds = os.path.expanduser(os.getenv('GOOGLE_APPLICATION_CREDENTIALS', ''))
     if not creds or not os.path.exists(creds):
         return {}
     targets = targets or []
-    ext = SearchConsoleExtractor(creds, site_url)
-    hist, m, y = [], month, year
-    for _ in range(months):
-        hist.append(_month(ext, site_url, m, y, targets))
-        m, y = prev_month(m, y)
-    hist.reverse()
+    when = [(month, year)]
+    while len(when) < months:
+        when.append(prev_month(*when[-1]))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        hist = list(pool.map(lambda mh: _month(creds, site_url, *mh, targets), reversed(when)))
     return {'months': hist, 'targets': targets}

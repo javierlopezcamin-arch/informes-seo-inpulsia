@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, re, json, hashlib
+import os, re, json, hashlib, threading, time
 from datetime import datetime
 
 MESES = {
@@ -152,6 +152,20 @@ def get_output_dir() -> str:
     return path
 
 
+def write_json(path: str, data, mode: int | None = None, **kw) -> None:
+    """Escribe el JSON entero o nada: ni un corte a mitad ni dos procesos a la vez dejan el archivo roto."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode or 0o644), "w", encoding="utf-8") as f:
+            json.dump(data, f, **kw)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
 def _cache_path(key: str) -> str:
     safe = hashlib.md5(key.encode()).hexdigest()
     os.makedirs(_CACHE_DIR, exist_ok=True)
@@ -178,11 +192,38 @@ def cache_read(key: str, ttl_hours: int | None = None) -> dict | None:
 
 
 def cache_write(key: str, data: dict) -> None:
-    path = _cache_path(key)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    """Guarda en caché. Si no se puede (disco lleno, permisos), los datos ya leídos siguen valiendo."""
+    try:
+        write_json(_cache_path(key), data)
+    except OSError as e:
+        print(f"  ⚠️  Caché: no se ha podido guardar ({type(e).__name__}); el informe sigue")
+
+
+_CACHE_MAX_DAYS = 75   # ninguna respuesta guardada se reutiliza más allá de 60 días
+
+
+def clean_cache() -> int:
+    """Borra las respuestas de APIs caducadas, que el programa ya no volvería a leer. Devuelve cuántas.
+    No toca logos, copias del .env, preferencias ni el resultado de las pruebas de WordPress."""
+    old, n = time.time() - _CACHE_MAX_DAYS * 86400, 0
+    try:
+        names = [f for f in os.listdir(_CACHE_DIR) if re.fullmatch(r"[0-9a-f]{32}\.json", f)]
+    except OSError:
+        return 0
+    for f in names:
+        path = os.path.join(_CACHE_DIR, f)
+        try:
+            if os.path.getmtime(path) >= old:
+                continue
+            with open(path) as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and set(data) == {"ok", "n"}:   # wp_status_<cliente>: dura un año
+                continue
+            os.remove(path)
+            n += 1
+        except (OSError, ValueError):   # otro informe la está usando o ya la ha borrado
+            continue
+    return n
 
 
 # ── Uso de la API de Gemini (free tier: 20 req/día) ──────────
@@ -204,25 +245,27 @@ def gemini_usage() -> int:
 def _gemini_write(count: int):
     today = datetime.now().strftime("%Y-%m-%d")
     try:
-        os.makedirs(_CACHE_DIR, exist_ok=True)
-        with open(_GEMINI_USAGE, "w") as f:
-            json.dump({"date": today, "count": count}, f)
-    except Exception:
+        write_json(_GEMINI_USAGE, {"date": today, "count": count})
+    except OSError:
         pass
 
 
-def gemini_bump() -> int:
-    """Suma una llamada al contador diario y devuelve el total de hoy.
-    Con bloqueo de archivo: en una tanda en paralelo varios informes suman a la vez."""
+def _gemini_locked(new_count) -> int:
+    """Cambia el contador con bloqueo de archivo: en una tanda en paralelo varios informes suman a la vez."""
     import fcntl
     os.makedirs(_CACHE_DIR, exist_ok=True)
     with open(_GEMINI_USAGE + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        count = gemini_usage() + 1
+        count = new_count(gemini_usage())
         _gemini_write(count)
     return count
 
 
+def gemini_bump() -> int:
+    """Suma una llamada al contador diario y devuelve el total de hoy."""
+    return _gemini_locked(lambda n: n + 1)
+
+
 def gemini_mark_exhausted():
     """Marca la cuota como agotada hoy (al recibir un 429 de Google)."""
-    _gemini_write(GEMINI_DAILY_LIMIT)
+    _gemini_locked(lambda n: max(n, GEMINI_DAILY_LIMIT))

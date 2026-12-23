@@ -23,6 +23,21 @@ METRICS = {"fcp": "first-contentful-paint", "lcp": "largest-contentful-paint",
            "cls": "cumulative-layout-shift", "tbt": "total-blocking-time"}
 
 
+class PageSpeedError(RuntimeError):
+    def __init__(self, code: int, detail: str):
+        super().__init__(detail)
+        self.code, self.detail = code, detail
+
+
+def _http_error(e: urllib.error.HTTPError) -> PageSpeedError:
+    try:
+        detail = json.loads(e.read())["error"]["message"]
+    except Exception:
+        detail = ""
+    e.close()
+    return PageSpeedError(e.code, detail)
+
+
 def _fetch(url: str, categories: tuple, deadline: float) -> dict:
     """Respuesta de Lighthouse para esas categorías. Reintenta errores de Google solo si queda tiempo."""
     params = [("url", url), ("strategy", "mobile")] + [("category", c) for c in categories]
@@ -34,11 +49,14 @@ def _fetch(url: str, categories: tuple, deadline: float) -> dict:
         try:
             with urllib.request.urlopen(req_url, timeout=max(1, deadline - time.monotonic())) as resp:
                 return json.loads(resp.read()).get("lighthouseResult", {})
-        except urllib.error.HTTPError as e:
+        except urllib.error.HTTPError as http:
+            e = _http_error(http)
             wait = 10 * (attempt + 1) if e.code == 429 else 5
-            retry = attempt < 2 if e.code == 429 else (e.code >= 500 and attempt < 1)
+            # «Lighthouse returned error»: Google no consiguió abrir la web esa vez; suele salir a la segunda
+            again = e.code >= 500 or "Lighthouse returned error" in e.detail
+            retry = attempt < 2 if e.code == 429 else (again and attempt < 1)
             if not retry or time.monotonic() + wait >= deadline:
-                raise
+                raise e from None
             time.sleep(wait)
     return {}
 
@@ -68,6 +86,12 @@ def start_pagespeed(url: str, max_wait: float = MAX_WAIT) -> dict:
     return job
 
 
+def wait_pagespeed(job: dict | None) -> None:
+    """Espera a que Google termine de medir. Para no cargar la web del cliente mientras tanto y empeorar su nota."""
+    for t in (job or {}).get("threads", ()):
+        t.join(max(0, job["deadline"] - time.monotonic()))
+
+
 def finish_pagespeed(job: dict) -> dict:
     """Espera como mucho hasta el límite. Las notas que Google no da quedan en None; {} si no hay ninguna."""
     if job["cached"]:
@@ -86,7 +110,7 @@ def finish_pagespeed(job: dict) -> dict:
             e = job["errors"].get(categories)
             code = getattr(e, "code", None)
             timed_out = e is None or "timed out" in str(e).lower()
-            why = f"error HTTP {code}" if code else "Google no ha terminado a tiempo" if timed_out else str(e)
+            why = "Google no ha conseguido abrir la web" if "Lighthouse returned error" in str(e) else f"error HTTP {code}" if code else "Google no ha terminado a tiempo" if timed_out else str(e)
             print(f"  ⚠️  PageSpeed ({' y '.join(categories)}): {why}; el informe sigue sin ese dato")
             if code == 429 and not os.getenv("GOOGLE_PAGESPEED_API_KEY", "").strip():
                 print("  💡 Consejo: añade GOOGLE_PAGESPEED_API_KEY en .env para mayor cuota (gratis en console.cloud.google.com)")

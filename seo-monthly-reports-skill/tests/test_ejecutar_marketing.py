@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Marketing: controles sobre lo que propone Claude, solo lectura en Ads y pedidos hechos a mano intactos. Sin red."""
 import copy
-import json
 import os
 import re
 import sys

@@ -10,6 +10,7 @@ Sirve para no proponer posts que ya existen y para sugerir enlaces internos real
 
 import html
 import re
+import time
 from urllib.parse import urlparse
 
 import requests
@@ -28,16 +29,39 @@ def site_base(sc_url: str) -> str:
     return f"{p.scheme or 'https'}://{p.netloc}"
 
 
+class _Partial(list):
+    """Lista incompleta: la web dejó de responder a mitad."""
+
+
+def _get_page(base: str, kind: str, page: int):
+    """Una página de la lista; un reintento si la web falla (no si dice que no se puede consultar)."""
+    for attempt in (1, 2):
+        try:
+            r = requests.get(f"{base}/wp-json/wp/v2/{kind}",
+                             params={"per_page": 100, "page": page, "_fields": "title,link,date"},
+                             headers=UA, timeout=TIMEOUT)
+        except requests.RequestException:
+            if attempt == 2:
+                raise
+        else:
+            if attempt == 2 or not (r.status_code == 429 or r.status_code >= 500):
+                return r
+        time.sleep(2)
+
+
 def _rest(base: str, kind: str, max_pages: int = 3) -> list:
     items = []
     for page in range(1, max_pages + 1):
-        r = requests.get(f"{base}/wp-json/wp/v2/{kind}",
-                         params={"per_page": 100, "page": page, "_fields": "title,link,date"},
-                         headers=UA, timeout=TIMEOUT)
-        if r.status_code != 200:
-            if page == 1:
+        try:
+            r = _get_page(base, kind, page)
+            if r.status_code != 200:
                 raise RuntimeError(f"REST {kind}: HTTP {r.status_code}")
-            break
+        except (requests.RequestException, RuntimeError):
+            if page == 1:
+                raise
+            print(f"  ⚠️  Web: solo se han podido leer {len(items)} {'posts' if kind == 'posts' else 'páginas'}; faltan más. "
+                  "Comprueba que los posts propuestos no existan ya")
+            return _Partial(items)
         batch = r.json()
         if not isinstance(batch, list):
             raise RuntimeError(f"REST {kind}: respuesta inesperada")
@@ -104,7 +128,8 @@ def extract_wp_content(sc_url: str) -> dict:
 
     if data["source"]:
         print(f"  ✅ Web: {len(data['posts'])} posts y {len(data['pages'])} páginas ({data['source']})")
-        cache_write(cache_key, data)
+        if not any(isinstance(data[k], _Partial) for k in ("posts", "pages")):   # incompleta: se volverá a leer
+            cache_write(cache_key, data)
     else:
         print(f"  ⚠️  Web: no se pudo leer el contenido — {data.get('error')}")
     return data

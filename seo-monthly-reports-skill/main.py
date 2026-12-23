@@ -35,6 +35,7 @@ from extract_rankmath import extract_rankmath, rankmath_configured
 from extract_google_ads import extract_google_ads_data, customer_id_for, credentials_configured, friendly_error, ads_enabled_for
 from analyze import analyze_seo_data
 from seo_insights import build_insights
+from caidas import find_drops
 from generate_pptx import generate_pptx, convert_to_pdf
 from generate_pptx_v2 import generate_pptx_v2
 from generate_propuestas import generate_propuestas, web_enabled_for
@@ -370,6 +371,13 @@ def main():
                 prop_drive = upload_internal_doc(path, client)
                 if prop_drive:
                     print(f"  📝 Propuestas {kind} en Drive: {prop_drive}")
+
+    # ── 7. Caídas del mes: aviso interno, no sale en el informe ──
+    drops = find_drops(real_ga4, real_sc, ga4_prev, sc_prev, insights, month, year)
+    if drops:
+        print("\n👀 Caídas del mes (solo para ti, no salen en el informe):")
+        for d in drops:
+            print(f"  📉 {d}")
 
     # ── Resultado ───────────────────────────────────────────
     print("\n" + "=" * 60)

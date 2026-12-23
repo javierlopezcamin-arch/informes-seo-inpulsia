@@ -35,8 +35,10 @@ def write_env(path: str, content: str) -> None:
             for old_b in sorted(os.listdir(bdir))[:-_ENV_BACKUPS]:
                 os.remove(os.path.join(bdir, old_b))
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    # Solo el usuario puede leerlo: lleva claves y contraseñas de WordPress
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         f.write(content)
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -64,13 +66,15 @@ def prev_month(month: int, year: int) -> tuple[int, int]:
     return (12, year - 1) if month == 1 else (month - 1, year)
 
 
-def month_ttl_hours(month: int, year: int) -> int:
+def month_ttl_hours(month: int, year: int) -> float:
     """TTL de caché para un mes: los meses cerrados (con margen de 3 días para que
-    Google consolide datos) ya no cambian, así que se cachean mucho más tiempo."""
+    Google consolide datos) ya no cambian, así que se cachean mucho más tiempo.
+    Nunca más que el tiempo que lleva cerrado: lo guardado antes del cierre era parcial."""
     from datetime import timedelta
     nm, ny = (1, year + 1) if month == 12 else (month + 1, year)
     closed_at = datetime(ny, nm, 1) + timedelta(days=3)
-    return _TTL_CLOSED_MONTH_HOURS if datetime.now() >= closed_at else _TTL_HOURS
+    since_close = (datetime.now() - closed_at).total_seconds() / 3600
+    return min(_TTL_CLOSED_MONTH_HOURS, max(since_close, 0.01)) if since_close >= 0 else _TTL_HOURS
 
 
 # ── Números en formato español: punto de miles, coma decimal ──

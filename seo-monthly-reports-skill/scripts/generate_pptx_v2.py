@@ -647,23 +647,23 @@ def add_panel_screenshots(prs, client_name):
 # ── Análisis y Recomendaciones ───────────────────────────────
 
 def add_recommendations(prs, recommendations, anomalies, section):
-    # Con puntos de atención el contenido no cabe en 1 slide → 2 slides.
-    # Sin anomalías todo encaja en 1 slide.
+    # Con logros del mes el contenido no cabe en 1 slide → 2 slides.
     if anomalies:
         _add_recommendations_slide1(prs, anomalies, section)
-        _add_recommendations_slide2(prs, recommendations, section)
+        if recommendations:
+            _add_recommendations_slide2(prs, recommendations, section)
     else:
         _add_recommendations_single(prs, recommendations, section)
 
 
 def _add_recommendations_slide1(prs, anomalies, section):
-    """Slide 1/2 — Puntos de atención (hasta 5 items)."""
+    """Slide 1/2 — Logros y subidas del mes (hasta 5 items)."""
     s = _slide(prs)
     _decor(s)
-    _header(s, "puntos a vigilar", "ANÁLISIS Y RECOMENDACIONES", section)
+    _header(s, "lo que ha funcionado", "ANÁLISIS Y RECOMENDACIONES", section)
 
     y = 1.95
-    _text(s, 0.6, y, 8.4, 0.3, "Puntos de atención", size=12, color=NAVY, font=F_BODY_SB)
+    _text(s, 0.6, y, 8.4, 0.3, "Logros del mes", size=12, color=NAVY, font=F_BODY_SB)
     y += 0.42
     for a in anomalies[:5]:
         _round(s, 0.6, y + 0.04, 0.05, 0.34, RGBColor(0xF0, 0xA8, 0x20), radius=0.0)
@@ -692,7 +692,7 @@ def _add_recommendations_slide2(prs, recommendations, section):
 
 
 def _add_recommendations_single(prs, recommendations, section):
-    """Slide única cuando no hay puntos de atención."""
+    """Slide única cuando no hay logros destacados."""
     s = _slide(prs)
     _decor(s)
     _header(s, "qué hacer ahora", "ANÁLISIS Y RECOMENDACIONES", section)

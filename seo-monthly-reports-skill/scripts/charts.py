@@ -4,7 +4,9 @@ Gráficos estilo Google (GA4 / Search Console) renderizados con matplotlib.
 Cada función devuelve la ruta de un PNG temporal de alta resolución, o None si falla.
 """
 
+import atexit
 import os
+import shutil
 import tempfile
 
 try:
@@ -31,8 +33,16 @@ from utils import fmt_int, fmt_num, fmt_pct
 DONUT_COLORS = [G_BLUE, G_GREEN, G_YELLOW, G_RED, G_PURPLE, "#00ACC2", "#FF7043", "#9E9E9E"]
 
 
+_TMP_DIR = None
+
+
 def _save(fig) -> str:
-    path = tempfile.mktemp(suffix=".png", prefix="seochart_")
+    global _TMP_DIR
+    if _TMP_DIR is None:   # se borra al terminar: el PPTX ya lleva dentro las imágenes
+        _TMP_DIR = tempfile.mkdtemp(prefix="seocharts_")
+        atexit.register(shutil.rmtree, _TMP_DIR, ignore_errors=True)
+    fd, path = tempfile.mkstemp(suffix=".png", dir=_TMP_DIR)
+    os.close(fd)
     fig.savefig(path, dpi=200, bbox_inches="tight", facecolor=BG)
     plt.close(fig)
     return path
@@ -129,6 +139,10 @@ def channels_donut(channels: list) -> str | None:
         return None
     labels = [c["channel"] for c in channels[:6]]
     values = [c["sessions"] for c in channels[:6]]
+    rest = sum(c["sessions"] for c in channels[6:])
+    if rest:   # sin esto, el total del centro no cuadraba con las sesiones del mes
+        labels.append("Otros")
+        values.append(rest)
     total = sum(values)
 
     fig, ax = plt.subplots(figsize=(5.6, 4.0))

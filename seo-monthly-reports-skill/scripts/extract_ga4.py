@@ -105,10 +105,6 @@ class GA4Extractor:
                 'views': int(row.metric_values[0].value),
             })
 
-        total_views = sum(p['views'] for p in pages) or 1
-        for page in pages:
-            page['percentage'] = round(page['views'] / total_views * 100, 1)
-
         print(f"  ✅ Top páginas: {len(pages)}")
         return pages
 
@@ -212,13 +208,22 @@ class GA4Extractor:
         return devices
 
 
+def _page_shares(data: dict) -> dict:
+    """% de cada página sobre TODAS las páginas vistas del mes, no solo sobre las 10 de la lista."""
+    pages = data.get('top_pages', [])
+    total = max((data.get('metrics') or {}).get('pageviews', 0), sum(p['views'] for p in pages)) or 1
+    for p in pages:
+        p['percentage'] = round(p['views'] / total * 100, 1)
+    return data
+
+
 def extract_ga4_data(property_id: str, month: int, year: int) -> dict:
     """Función principal — extrae todos los datos GA4"""
     cache_key = f"ga4_{property_id}_{year}_{month:02d}_v3"
     cached = cache_read(cache_key, month_ttl_hours(month, year))
     if cached:
         print("  ⚡ GA4: datos desde caché")
-        return cached
+        return _page_shares(cached)
 
     creds_path = os.path.expanduser(os.getenv('GOOGLE_APPLICATION_CREDENTIALS', ''))
     if not creds_path or not os.path.exists(creds_path):
@@ -236,6 +241,7 @@ def extract_ga4_data(property_id: str, month: int, year: int) -> dict:
         'daily_users': extractor.get_daily_users(month, year),
         'top_countries': extractor.get_top_countries(month, year),
     }
+    _page_shares(data)
     cache_write(cache_key, data)
     return data
 

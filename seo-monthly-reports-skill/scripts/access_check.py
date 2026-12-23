@@ -10,7 +10,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from google.oauth2.service_account import Credentials
 
 from utils import _CACHE_DIR, prev_month, MESES
@@ -21,7 +21,17 @@ STATUS_PATH = os.path.join(_CACHE_DIR, "access_status.json")
 SERVICE_ACCOUNT = "seo-reports@cappuccino.iam.gserviceaccount.com"
 
 
+_CLIENT_VARS = re.compile(r"^(GA4_PROPERTY_ID|SEARCH_CONSOLE_URL|LOGO_URL|GOOGLE_ADS_CUSTOMER_ID|ADS_EN_INFORME|"
+                          r"WEB_EN_INFORME|KEYWORDS_OBJETIVO|WP_USER|WP_APP_PASSWORD|WP_URL|WP_MCP)_")
+
+
 def _env():
+    # Lo que se borra del .env (p. ej. al desmarcar Ads) también sale del entorno: si no,
+    # los informes lanzados desde el panel lo heredarían hasta reiniciarlo
+    if os.path.exists(ENV_PATH):
+        current = dotenv_values(ENV_PATH)
+        for k in [k for k in os.environ if _CLIENT_VARS.match(k) and k not in current]:
+            del os.environ[k]
     load_dotenv(ENV_PATH, override=True)
     creds = os.path.expanduser(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", ""))
     if creds and not os.path.isabs(creds):

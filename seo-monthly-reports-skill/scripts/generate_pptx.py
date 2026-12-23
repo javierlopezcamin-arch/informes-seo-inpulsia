@@ -4,6 +4,8 @@ Generador de presentaciones PPTX — high-end design Inpulsia
 """
 
 import os
+import hashlib
+import urllib.parse
 import urllib.request
 from pptx import Presentation
 from pptx.util import Inches, Pt
@@ -111,8 +113,10 @@ def _get_client_logo(client_name: str):
     url = os.getenv(key, "").strip()
     if not url:
         return None
-    ext = url.rsplit(".", 1)[-1].split("?")[0].lower() or "png"
-    path = os.path.join(_CACHE_DIR, f"logo-{client_name.lower().replace(' ', '_')}.{ext}")
+    ext = os.path.splitext(urllib.parse.urlparse(url).path)[1].lstrip(".").lower() or "png"
+    # La URL forma parte del nombre: al cambiar el logo en el panel se descarga el nuevo
+    tag = hashlib.md5(url.encode()).hexdigest()[:6]
+    path = os.path.join(_CACHE_DIR, f"logo-{client_name.lower().replace(' ', '_')}-{tag}.{ext}")
     path = _fetch(url, path)
     if not path:
         return None
@@ -1466,7 +1470,10 @@ def convert_to_pdf(pptx_path: str) -> str | None:
         print("  ℹ️  PDF: sin LibreOffice, solo se genera el PPTX")
         return None
     out_dir = os.path.dirname(pptx_path)
+    old_pdf = pptx_path.rsplit(".", 1)[0] + ".pdf"
     try:
+        if os.path.exists(old_pdf):   # si la conversión falla, que no pase por bueno el PDF anterior
+            os.remove(old_pdf)
         # El primer arranque de LibreOffice en frío puede superar el minuto
         r = subprocess.run([soffice, "--headless", "--convert-to", "pdf", pptx_path, "--outdir", out_dir],
                            capture_output=True, text=True, timeout=150)
@@ -1486,24 +1493,23 @@ def convert_to_pdf(pptx_path: str) -> str | None:
 def add_recommendations_slide(prs, recommendations, anomalies, section, section_num):
     if anomalies:
         _add_recs_slide_anomalies(prs, anomalies, section, section_num)
-        _add_recs_slide_recs(prs, recommendations, section, section_num)
-    else:
+    if recommendations:
         _add_recs_slide_recs(prs, recommendations, section, section_num)
 
 
 def _add_recs_slide_anomalies(prs, anomalies, section, section_num):
-    """Slide 1/2 — Puntos de atención (hasta 5 items)."""
+    """Slide 1/2 — Logros y subidas del mes (hasta 5 items)."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     slide.background.fill.solid()
     slide.background.fill.fore_color.rgb = OFFWH
     _add_top_bar(slide, right_text=section)
     _section_watermark(slide, section_num)
-    _slide_title(slide, "Puntos de Atención")
+    _slide_title(slide, "Logros del Mes")
 
     y = 1.5
     tb = slide.shapes.add_textbox(Inches(0.45), Inches(y), Inches(9.1), Inches(0.3))
     p = tb.text_frame.paragraphs[0]
-    p.text = "PUNTOS DE ATENCIÓN"
+    p.text = "LO QUE MÁS HA MEJORADO"
     p.font.size = Pt(10); p.font.bold = True; p.font.color.rgb = MUTED
     y += 0.4
     for a in anomalies[:5]:

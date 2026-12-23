@@ -10,6 +10,8 @@ from datetime import datetime
 from utils import (MESES, NBSP, pct_delta, abs_delta, fmt_int, fmt_dec, fmt_pct, fix_ai_numbers,
                    cache_read, cache_write)
 
+from etiquetas import channel_es, country_es, device_es
+
 AI_TIMEOUT_MS = 90_000
 AI_CACHE_HOURS = 24 * 60
 # Keywords sin ruido en «Top keywords» y «Oportunidades»
@@ -47,10 +49,11 @@ class SEOAnalyzer:
             f"En el mes de {self.month_name} el volumen de tráfico total del sitio web "
             f"se sitúa en los {fmt_int(users)} usuarios con {fmt_int(sessions)} sesiones. "
         )
-        if dur > 30:
-            narrative += f"El tiempo de interacción medio aumenta hasta los {fmt_int(dur)} segundos, lo que indica un tráfico más cualificado. "
+        prev_dur = prev.get('avg_session_duration', 0)
+        if prev_dur and dur > prev_dur * 1.05:   # «aumenta» solo si de verdad sube frente al mes anterior
+            narrative += f"La duración media de la sesión aumenta hasta los {fmt_int(dur)} segundos, lo que indica un tráfico más cualificado. "
         else:
-            narrative += f"El tiempo de interacción medio se sitúa en {fmt_int(dur)} segundos. "
+            narrative += f"La duración media de la sesión se sitúa en {fmt_int(dur)} segundos. "
         if bounce > 50:
             narrative += "La tasa de rebote es elevada, sugiriendo oportunidades de mejora en la experiencia de usuario."
 
@@ -113,7 +116,9 @@ class SEOAnalyzer:
             return {'top_keywords': [], 'narrative': "No hay datos suficientes de keywords."}
 
         top3 = keywords[:3]
-        high_pos = sum(1 for kw in keywords if kw['position'] < 10)
+        # El total real si hay seguimiento (el mismo que «En la primera página»); si no, el de esta lista
+        months = (self.insights.get('kw_tracking') or {}).get('months') or [{}]
+        high_pos = months[-1].get('top10_count') or sum(1 for kw in keywords if kw['position'] <= 10)
         narrative = (
             "Los keywords con mejor rendimiento son: "
             + ", ".join(f"'{kw['query']}' (pos. {fmt_dec(kw['position'])})" for kw in top3)
@@ -129,135 +134,7 @@ class SEOAnalyzer:
             'top_pages_ga4': self.ga4.get('top_pages', []),
         }
 
-    # ── Resumen ejecutivo (#5) ──────────────────────────────
-    def generate_executive_summary(self) -> str:
-        import os
-        if os.getenv("IA_ENABLED", "true").lower() == "false":
-            return ""
-        key = os.getenv("GOOGLE_GEMINI_API_KEY", "").strip()
-        if not key:
-            return ""
-        try:
-            from google import genai
-        except ImportError:
-            return ""
-
-        t = self.analyze_traffic()
-        sc = self.analyze_search_console()
-
-        prompt = (
-            "Eres un consultor SEO senior. Genera un resumen ejecutivo de EXACTAMENTE 3 frases "
-            "cortas (máximo 50 palabras en total), en español, tono siempre positivo y constructivo. "
-            "Destaca logros, oportunidades y avances. Nunca uses palabras negativas. "
-            "Cada frase en una línea separada, sin numeración ni viñetas.\n\n"
-            f"Usuarios: {fmt_int(t['users'])} ({t.get('d_users','—')}), Sesiones: {fmt_int(t['sessions'])}\n"
-            f"Impresiones: {fmt_int(sc['impressions'])} ({sc.get('d_impressions','—')}), Clics: {fmt_int(sc['clicks'])}\n"
-            f"CTR: {fmt_pct(sc['ctr'], 2)}, Posición media: {fmt_dec(sc['position'])}"
-        )
-        try:
-            client = genai.Client(api_key=key)
-            resp = client.models.generate_content(model="gemini-2.5-flash-lite", contents=prompt)
-            from utils import gemini_bump
-            gemini_bump()
-            return resp.text.strip()
-        except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                from utils import gemini_mark_exhausted
-                gemini_mark_exhausted()
-            print(f"  ⚠️  IA resumen ejecutivo: {e}")
-            return ""
-
-    # ── Conclusiones ─────────────────────────────────────────
-    def generate_conclusions(self) -> str:
-        """Conclusiones con IA (Gemini → Claude → genéricas)."""
-        import os
-        if os.getenv("IA_ENABLED", "true").lower() == "false":
-            print("  ℹ️  IA: desactivada (IA_ENABLED=false)")
-            return self._fallback_conclusions()
-
-        ai = self._gemini_conclusions() or self._claude_conclusions()
-        return ai if ai else self._fallback_conclusions()
-
-    def _build_prompt(self) -> str:
-        t = self.analyze_traffic()
-        sc = self.analyze_search_console()
-        kw = self.analyze_keywords()
-        top_kw = ", ".join(f"{k['query']} (pos {fmt_dec(k['position'])})" for k in kw.get('top_keywords', [])[:5])
-
-        datos = (
-            f"Mes: {self.month_name} {self.year}\n"
-            f"Usuarios: {fmt_int(t['users'])} ({t.get('d_users', '—')} vs mes anterior)\n"
-            f"Sesiones: {fmt_int(t['sessions'])} ({t.get('d_sessions', '—')})\n"
-            f"Tasa de rebote: {fmt_pct(t['bounce_rate'])}\n"
-            f"Impresiones: {fmt_int(sc['impressions'])} ({sc.get('d_impressions', '—')})\n"
-            f"Clics: {fmt_int(sc['clicks'])} ({sc.get('d_clicks', '—')})\n"
-            f"CTR: {fmt_pct(sc['ctr'], 2)} ({sc.get('d_ctr', '—')})\n"
-            f"Posición media: {fmt_dec(sc['position'])}\n"
-            f"Top keywords: {top_kw or 'sin datos'}"
-        )
-        return (
-            "Eres un consultor SEO senior. A partir de estos datos mensuales de un cliente, "
-            "redacta unas conclusiones profesionales en español (máximo 180 palabras): "
-            "1) un párrafo breve interpretando la evolución del mes, y "
-            "2) una lista de 4 próximos pasos accionables y específicos para este cliente. "
-            "No inventes datos. Usa un tono profesional y directo.\n\n"
-            f"DATOS:\n{datos}"
-        )
-
-    def _gemini_conclusions(self) -> str:
-        import os
-        key = os.getenv("GOOGLE_GEMINI_API_KEY", "").strip()
-        if not key:
-            return ""
-        try:
-            from google import genai
-        except ImportError:
-            print("  ⚠️  IA: módulo 'google-genai' no instalado (pip install google-genai)")
-            return ""
-        print(f"  🤖 IA: generando conclusiones con Gemini (clave {key[:12]}…)")
-        try:
-            client = genai.Client(api_key=key, http_options={"timeout": AI_TIMEOUT_MS})
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash-lite",
-                contents=self._build_prompt(),
-            )
-            result = resp.text.strip()
-            from utils import gemini_bump
-            gemini_bump()
-            print("  ✅ IA: conclusiones generadas con Gemini")
-            return result
-        except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                from utils import gemini_mark_exhausted
-                gemini_mark_exhausted()
-            print(f"  ⚠️  IA: error Gemini — {type(e).__name__}: {e}")
-            return ""
-
-    def _claude_conclusions(self) -> str:
-        import os
-        key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-        if not key:
-            return ""
-        try:
-            import anthropic
-        except ImportError:
-            return ""
-        print(f"  🤖 IA: fallback a Claude (clave {key[:12]}…)")
-        try:
-            client = anthropic.Anthropic(timeout=AI_TIMEOUT_MS / 1000)
-            resp = client.messages.create(
-                model="claude-opus-4-8",
-                max_tokens=1024,
-                thinking={"type": "adaptive"},
-                messages=[{"role": "user", "content": self._build_prompt()}],
-            )
-            result = "".join(b.text for b in resp.content if b.type == "text").strip()
-            print("  ✅ IA: conclusiones generadas con Claude")
-            return result
-        except Exception as e:
-            print(f"  ⚠️  IA: error Claude — {type(e).__name__}: {e}")
-            return ""
-
+    # ── Conclusiones sin IA ──────────────────────────────────
     def _fallback_conclusions(self) -> str:
         t = self.analyze_traffic()
         sc = self.analyze_search_console()
@@ -281,6 +158,7 @@ class SEOAnalyzer:
         if not channels:
             return {'channels': [], 'narrative': "No hay datos suficientes de canales de adquisición."}
         
+        channels = [{**c, 'channel': channel_es(c['channel'])} for c in channels]
         main_channel = channels[0]
         narrative = (
             f"El canal principal de adquisición de tráfico es {main_channel['channel']}, "
@@ -301,6 +179,7 @@ class SEOAnalyzer:
         if not devices:
             return {'devices': {}, 'narrative': "No hay datos suficientes de dispositivos."}
             
+        devices = {device_es(k): v for k, v in devices.items()}
         total = sum(devices.values()) or 1
         dev_pct = {k: round(v / total * 100, 1) for k, v in devices.items()}
         
@@ -469,8 +348,12 @@ class SEOAnalyzer:
                 })
 
         gained = sorted([m for m in movements if m['delta'] > 0], key=lambda x: -x['delta'])[:6]
+        # Las listas son las 50 principales: una búsqueda que el mes pasado era la 60 no es «nueva».
+        # Con el seguimiento (hasta 5.000 búsquedas) se comprueba que de verdad no aparecía.
+        months = (self.insights.get('kw_tracking') or {}).get('months') or []
+        seen_before = months[-2].get('pos_map') or {} if len(months) >= 2 else {}
         new_kws = [{'query': q, 'position': round(c['position'], 1), 'clicks': c.get('clicks', 0)}
-                   for q, c in curr_kws.items() if q not in prev_kws][:5]
+                   for q, c in curr_kws.items() if q not in prev_kws and q not in seen_before][:5]
 
         return {'gained': gained, 'new': new_kws}
 
@@ -597,50 +480,6 @@ class SEOAnalyzer:
         n = len(items)
         narrative = f"{n} keywords en posiciones 11-20: a un empujón del Top 10." if n else ""
         return {'opportunities': items, 'narrative': narrative}
-
-    # ── Insights IA por sección (#9) ──────────────────────────
-    def generate_section_insights(self) -> Dict:
-        import os, json as _json
-        if os.getenv("IA_ENABLED", "true").lower() == "false":
-            return {}
-        key = os.getenv("GOOGLE_GEMINI_API_KEY", "").strip()
-        if not key:
-            return {}
-        try:
-            from google import genai
-        except ImportError:
-            return {}
-
-        t = self.analyze_traffic()
-        sc = self.analyze_search_console()
-        kw = self.analyze_keywords()
-
-        prompt = (
-            "Eres un consultor SEO senior. A partir de estos datos, genera exactamente 4 notas "
-            "de UNA frase corta cada una (máximo 20 palabras), en español. "
-            "IMPORTANTE: el tono debe ser siempre positivo y constructivo. Destaca logros, "
-            "oportunidades y avances. Nunca uses palabras negativas. "
-            "Responde SOLO con JSON válido, sin markdown:\n"
-            '{"traffic":"...","search":"...","keywords":"...","technical":"..."}\n\n'
-            f"Usuarios: {fmt_int(t['users'])} ({t.get('d_users','—')}), Sesiones: {fmt_int(t['sessions'])} ({t.get('d_sessions','—')})\n"
-            f"Impresiones: {fmt_int(sc['impressions'])} ({sc.get('d_impressions','—')}), Clics: {fmt_int(sc['clicks'])}, CTR: {fmt_pct(sc['ctr'], 2)}\n"
-            f"Posición media: {fmt_dec(sc['position'])}\n"
-            f"Top keywords: {', '.join(k['query'] for k in kw.get('top_keywords',[])[:5]) or 'sin datos'}"
-        )
-        try:
-            client = genai.Client(api_key=key, http_options={"timeout": AI_TIMEOUT_MS})
-            resp = client.models.generate_content(model="gemini-2.5-flash-lite", contents=prompt)
-            from utils import gemini_bump
-            gemini_bump()
-            text = resp.text.strip()
-            text = text.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-            return _json.loads(text)
-        except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                from utils import gemini_mark_exhausted
-                gemini_mark_exhausted()
-            print(f"  ⚠️  IA insights: {e}")
-            return {}
 
     # ── Google Ads (opcional) ────────────────────────────────
     def analyze_ads(self) -> Dict:
@@ -849,7 +688,7 @@ class SEOAnalyzer:
             'devices': self.analyze_devices(),
             'daily_trends': self.analyze_daily_trends(),
             'daily_users': self.ga4.get('daily_users', []),
-            'top_countries': self.ga4.get('top_countries', []),
+            'top_countries': [{**c, 'country': country_es(c['country'])} for c in self.ga4.get('top_countries', [])],
             'devices_sc': self.sc.get('devices', []),
             'mom': self.analyze_mom(),
             'highlights': self.analyze_highlights(),

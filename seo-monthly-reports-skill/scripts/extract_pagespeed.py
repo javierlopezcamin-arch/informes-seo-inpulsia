@@ -45,6 +45,10 @@ def extract_pagespeed(url: str) -> dict:
                 print(f"  ⏳ PageSpeed: rate limit, reintentando en {wait}s...")
                 time.sleep(wait)
                 continue
+            if e.code >= 500 and attempt < 1:   # fallo puntual de Google
+                print(f"  ⏳ PageSpeed: error {e.code} de Google, reintentando...")
+                time.sleep(5)
+                continue
             print(f"  ⚠️  PageSpeed: error HTTP {e.code}")
             if not api_key:
                 print(f"  💡 Consejo: añade GOOGLE_PAGESPEED_API_KEY en .env para mayor cuota (gratis en console.cloud.google.com)")

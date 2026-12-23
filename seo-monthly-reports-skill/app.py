@@ -64,7 +64,7 @@ _STEP_ICONS = ("🔍", "📊", "📈", "📣", "📐", "⚡", "🔎", "🔬", "�
 
 
 def _new_result():
-    return {"rc": None, "filepath": None, "drive_url": None, "propuestas": {}, "warns": [], "lines": [], "step": ""}
+    return {"rc": None, "filepath": None, "drive_url": None, "propuestas": {}, "warns": [], "drops": [], "lines": [], "step": ""}
 
 
 def _parse_line(line, res):
@@ -79,6 +79,8 @@ def _parse_line(line, res):
     w = line.strip()
     if w.startswith(("⚠️", "❌")) and w not in res["warns"]:
         res["warns"].append(w)
+    if w.startswith("📉"):   # caídas del mes: aviso interno
+        res["drops"].append(w.lstrip("📉 "))
     if line.startswith(_STEP_ICONS):  # los pasos van sin sangría; los resultados («  📄 PPTX:») con ella
         res["step"] = w.lstrip("".join(_STEP_ICONS) + " \ufe0f").rstrip(". ")
     m = re.search(r"(https://drive\.google\.com/\S+)", line)
@@ -587,23 +589,13 @@ def get_client_data(name):
     return ga4_id, sc_url
 
 def delete_client(name):
+    """Quita solo las líneas de este cliente (nombre exacto: borrar ANA no toca ANA_ISABEL)."""
+    own = re.compile(rf"\s*(GA4_PROPERTY_ID|SEARCH_CONSOLE_URL|LOGO_URL|GOOGLE_ADS_CUSTOMER_ID|ADS_EN_INFORME|"
+                     rf"WEB_EN_INFORME|KEYWORDS_OBJETIVO|WP_MCP|WP_USER|WP_APP_PASSWORD|WP_URL)_{name}\s*="
+                     rf"|\s*#\s*---\s*Cliente:\s*{name}\s*---")
     with open(ENV_PATH,"r",encoding="utf-8") as f:
         lines = f.readlines()
-    new_lines, skip = [], False
-    for line in lines:
-        if re.match(rf"\s*#\s*---\s*Cliente:\s*{name}", line):
-            skip = True; continue
-        if re.match(rf"\s*GA4_PROPERTY_ID_{name}\s*=", line): continue
-        if re.match(rf"\s*SEARCH_CONSOLE_URL_{name}\s*=", line): continue
-        if re.match(rf"\s*LOGO_URL_{name}\s*=", line): continue
-        if re.match(rf"\s*GOOGLE_ADS_CUSTOMER_ID_{name}\s*=", line): continue
-        if re.match(rf"\s*ADS_EN_INFORME_{name}\s*=", line): continue
-        if re.match(rf"\s*WEB_EN_INFORME_{name}\s*=", line): continue
-        if re.match(rf"\s*WP_MCP_{name}\s*=", line): continue
-        if re.match(rf"\s*WP_(USER|APP_PASSWORD|URL)_{name}\s*=", line): continue
-        if skip and line.strip() == "": skip = False; continue
-        if not skip: new_lines.append(line)
-    write_env(ENV_PATH, "".join(new_lines))
+    write_env(ENV_PATH, "".join(l for l in lines if not own.match(l)))
 
 def update_client(old_name, new_ga4, new_sc, new_logo=""):
     with open(ENV_PATH,"r",encoding="utf-8") as f:
@@ -782,11 +774,19 @@ def show_warns(warns):
             st.markdown("\n".join(f"- {html.escape(w.lstrip('⚠️❌ ').strip())}" for w in warns))
 
 
+def show_drops(drops):
+    """Caídas del mes, siempre a la vista: el informe del cliente no las menciona."""
+    if drops:
+        st.warning("**Caídas del mes · solo para ti, no salen en el informe**\n\n"
+                   + "\n".join(f"- {d}" for d in drops), icon="📉")
+
+
 def execute_batch(sel, params, keep=None):
     """Genera los informes de `sel`. keep: resultados de una tanda anterior que se conservan
     (al reintentar los fallidos, los que ya salieron bien siguen en la lista)."""
     month, year, opts, budget = params["month"], params["year"], params["opts"], params["ai_budget"]
     n = len(sel)
+    ac.load_env()   # los informes heredan este entorno: que sea el .env de ahora
     st.session_state.pop("last_report", None)
     st.session_state.pop("last_batch", None)
 
@@ -802,7 +802,7 @@ def execute_batch(sel, params, keep=None):
                 status.update(label="Informe generado", state="complete")
                 st.session_state["last_report"] = {"client": display_name(c), "month": MESES[month], "year": year,
                                                    "filepath": r["filepath"], "drive_url": r["drive_url"],
-                                                   "propuestas": r["propuestas"], "warns": r["warns"]}
+                                                   "propuestas": r["propuestas"], "warns": r["warns"], "drops": r["drops"]}
                 return
             status.update(label="Error al generar", state="error")
         st.session_state["last_batch"] = {"results": [(c, r)], "params": params}
@@ -851,6 +851,7 @@ def show_batch(batch):
             with st.expander("Registro del error", expanded=False):
                 st.code("\n".join(r["lines"][-14:]) or "Sin salida", language=None)
         else:
+            show_drops(r.get("drops"))
             show_warns(r["warns"])
     if failed and st.button(f"Reintentar los fallidos ({len(failed)})", type="primary",
                             use_container_width=True, key="retry_failed"):
@@ -1032,6 +1033,7 @@ with tab1:
         fname = os.path.basename(report["filepath"]) if report["filepath"] else ""
         drive_html = f' · <a href="{report["drive_url"]}" target="_blank" style="color:var(--green);text-decoration:none;">Abrir en Drive</a>' if report.get("drive_url") else ""
         st.markdown(f'''<div class="result"><div class="result-tx"><p class="result-t">Informe listo · {report["client"]}</p><p class="result-s">{report["month"]} {report["year"]} · {fname}{drive_html}</p></div></div>''', unsafe_allow_html=True)
+        show_drops(report.get("drops"))
         show_warns(report.get("warns"))
         if report["filepath"] and os.path.exists(report["filepath"]):
             pdf_path = report["filepath"].rsplit(".", 1)[0] + ".pdf"

@@ -9,6 +9,7 @@ consulta interna rápida ("¿cómo va el tráfico de armonicar este mes?").
 Ver docs/MCP_SERVER_PLAN.md para el contexto de la decisión de arquitectura.
 """
 
+import builtins
 import os
 import sys
 from datetime import date
@@ -27,6 +28,10 @@ load_dotenv(os.path.join(SKILL_DIR, ".env"))
 _creds = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 if _creds and not os.path.isabs(_creds):
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = os.path.join(SKILL_DIR, _creds)
+
+# La salida estándar es el canal del protocolo MCP: los avisos de los extractores van a stderr
+_print = builtins.print
+builtins.print = lambda *a, **k: _print(*a, **{"file": sys.stderr, **k})
 
 from mcp.server.fastmcp import FastMCP
 from utils import MESES
@@ -402,9 +407,7 @@ def _post_context(post, cliente: str):
     return post, key, base, existing
 
 
-@mcp.tool()
-def validar_seo_post(post: Union[dict, str], cliente: str, comprobar_enlaces: bool = True) -> str:
-    """
+@mcp.tool(description="""
     Semáforo de Rank Math para un post ANTES de crear el borrador: réplica orientativa de los tests
     (título SEO, meta, URL, palabra clave, densidad, H1-H3, enlaces internos y externos, schema, snippets
     destacados…). Devuelve qué corregir. Verde = todos los tests en verde. Usarlo en bucle hasta que no
@@ -414,15 +417,14 @@ def validar_seo_post(post: Union[dict, str], cliente: str, comprobar_enlaces: bo
         post: el post (objeto)
         cliente: nombre del cliente (para comprobar enlaces y que la palabra clave no esté ya usada)
         comprobar_enlaces: si es true, comprueba que los enlaces responden (unos segundos)
-    """
+    """)
+def validar_seo_post(post: Union[dict, str], cliente: str, comprobar_enlaces: bool = True) -> str:
     import seo_posts
     post, key, base, existing = _post_context(post, cliente)
     return seo_posts.render_report(seo_posts.validate_post(post, base, existing, check_links=comprobar_enlaces))
 
 
-@mcp.tool()
-def crear_word_post(post: Union[dict, str], cliente: str, mes: int = None, anio: int = None) -> str:
-    """
+@mcp.tool(description="""
     Genera el WORD del post para que Javi lo envíe al cliente: texto completo con formato Inpulsia y, al final,
     la «Ficha SEO». No incluye nada interno (ni cifras de Ads, ni volúmenes, ni IDs, ni el semáforo). Cada
     llamada crea una versión nueva (v1, v2…): usarlo otra vez cuando el cliente pida cambios.
@@ -433,7 +435,8 @@ def crear_word_post(post: Union[dict, str], cliente: str, mes: int = None, anio:
         cliente: nombre del cliente
         mes: número de mes 1-12 (opcional; por defecto el actual)
         anio: año (opcional)
-    """
+    """)
+def crear_word_post(post: Union[dict, str], cliente: str, mes: int = None, anio: int = None) -> str:
     import seo_posts
     from word_post import create_word
     post, key, base, existing = _post_context(post, cliente)
